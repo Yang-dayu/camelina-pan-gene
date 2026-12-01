@@ -87,10 +87,7 @@ main:focus { outline: none; }
 .brand { display: inline-flex; align-items: center; gap: 11px; color: var(--hero-text); text-decoration: none; font-size: 15.5px; letter-spacing: 0.005em; white-space: nowrap; }
 .brand strong { font-weight: 700; }
 .brand-species, .brand-resource { white-space: nowrap; }
-.brand-mark { width: 30px; height: 30px; flex: none; }
-.brand-ring { fill: rgba(255, 255, 255, 0.07); stroke: rgba(255, 255, 255, 0.32); stroke-width: 1; }
-.brand-leaf { fill: #7fd1a6; }
-.brand-sg1 { fill: var(--sg1); } .brand-sg2 { fill: var(--sg2); } .brand-sg3 { fill: var(--sg3); }
+.brand-mark { display: block; flex: none; }
 .topnav { display: flex; align-items: center; gap: 2px; }
 .topnav-links { display: flex; align-items: center; gap: 2px; }
 /* 两个类名，盖过后面 .icon-button 的 display / two classes, so it beats the later .icon-button display */
@@ -1042,7 +1039,7 @@ td.evidence { white-space: nowrap; }
      Narrow phones keep the full two-line name and every control, without ellipsis. */
   .topbar-inner { gap: 6px; }
   .brand { gap: 8px; font-size: 13.5px; min-width: 0; }
-  .brand-mark { width: 26px; height: 26px; }
+  .brand-mark { width: 28px; height: 28px; }
   .brand-name { min-width: 0; font-size: 13px; }
   .topnav { flex: none; }
   .icon-button { width: 34px; height: 34px; margin-left: 0; }

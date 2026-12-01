@@ -2,7 +2,7 @@
 
 Gene correspondence, homeologs and functional annotation across **18 annotations of 14 Camelina sativa accessions**.
 
-Website release: **v1.1.0** (2026-11-30).
+Website release: **v1.1.1** (2026-11-30).
 
 [Website](https://yang-dayu.github.io/camelina-pan-gene/) — check its footer for the deployed data revision.
 
