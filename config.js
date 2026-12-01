@@ -11,27 +11,32 @@
 const BIRD_2024 = ["Bird et al. 2024, Genetics", "https://doi.org/10.1093/genetics/iyae183"];
 const LU_PROPOSAL = "JGI proposal 507613, PI C. Lu (Montana State University)";
 window.PANGENE_CONFIG = {
-  // 已核对的 HF 版本 18_genomes_V2_function：18 套注释加 function/ 功能注释，全部文件按哈希核对通过。
-  // 标签指向 8d8fd8e2；所有数据地址继续固定到下面同一个完整提交号。
-  // Verified HF release 18_genomes_V2_function: 18 annotations plus function/, every file verified by hash.
-  // The tag points to 8d8fd8e2; keep every data URL pinned to the same full commit hash below.
-  dataBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/8d8fd8e2408a20d16eff79412adc298bdc846e30/web/",
-  homeologBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/8d8fd8e2408a20d16eff79412adc298bdc846e30/homeologs/",
+  // HF 提交 ff7065ef（2026-11-22）：在 18_genomes_V2_function（8d8fd8e2）的基础上只换了 homeologs/，空的部分同源
+  // 格子里加了局部匹配（第 7 步重跑，其他格子逐格核对不变）；上传后 homeologs/ 的 2,974 个文件按哈希核对通过，
+  // 其余文件没有变化。还没打标签；所有数据地址固定到下面同一个完整提交号。
+  // HF commit ff7065ef (2026-11-22): 18_genomes_V2_function (8d8fd8e2) with only homeologs/ replaced, adding partial
+  // matches to empty homeolog cells (step 07 rerun; every other cell checked unchanged). After the upload all 2,974
+  // homeologs/ files matched by hash and no other file changed. Not tagged yet; keep every data URL pinned to the
+  // same full commit hash below.
+  dataBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/ff7065efd707fa3c179c6d63f6658ac19aa5f715/web/",
+  homeologBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/ff7065efd707fa3c179c6d63f6658ac19aa5f715/homeologs/",
   // Load transcript metadata first, then the selected protein and matching CDS shards.
-  sequenceBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/8d8fd8e2408a20d16eff79412adc298bdc846e30/sequences/",
+  sequenceBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/ff7065efd707fa3c179c6d63f6658ac19aa5f715/sequences/",
   proteinAlignmentExamples: [],
   // The static HF preview does not use the separate local gene-description service.
   geneDescriptionApiBase: null,
   // 功能注释分片（六个工具的原始结果，按转录本），和上面同一个提交；设为 null 就不显示面板。
   // Functional-annotation shards (the six tools' raw results, per transcript), from the same commit as above;
   // null hides the panel.
-  functionBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/8d8fd8e2408a20d16eff79412adc298bdc846e30/function/",
+  functionBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/ff7065efd707fa3c179c6d63f6658ac19aa5f715/function/",
   // 这一版的 HF 标签和更早的版本，显示在"关于"和"数据"弹窗里；提交号要和上面的地址一致
   // The HF tag of this release and the earlier releases, shown in the About and Data panels; the commit is the one
   // in the addresses above.
   release: {
-    tag: "18_genomes_V2_function",
+    tag: null,
     earlier: [
+      { tag: "18_genomes_V2_function", commit: "8d8fd8e2408a20d16eff79412adc298bdc846e30",
+        note: "The same data, before partial matches were added to empty homeolog cells" },
       { tag: "18_genomes_V2", commit: "b9eca6e47d70fbba81a7eade72e48f83c34c49c0",
         note: "The same 18 annotations, without the functional annotation" },
       { tag: "full_v1", commit: "526e575e8ed9f078b99f0d49e0360de249a43e23", note: "The first release, 15 annotations" },
@@ -148,8 +153,8 @@ window.PANGENE_CONFIG = {
   ],
   // Whole-data downloads for R. downloadBase is the dataset root (same commit as above); null until published.
   // Folders link to browseBase (the Hub's file browser), single files to downloadBase (direct download).
-  downloadBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/8d8fd8e2408a20d16eff79412adc298bdc846e30/",
-  browseBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/tree/8d8fd8e2408a20d16eff79412adc298bdc846e30/",
+  downloadBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/resolve/ff7065efd707fa3c179c6d63f6658ac19aa5f715/",
+  browseBase: "https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/tree/ff7065efd707fa3c179c6d63f6658ac19aa5f715/",
   downloads: [
     { path: "web/tables/genes.tsv.gz", label: "All genes with their IDs, positions and status" },
     { path: "web/tables/relations/", label: "Related genes per query annotation: pairwise evidence and alignment metrics", folder: true },

@@ -129,7 +129,7 @@ window.FunctionalAnnotation = (() => {
     active = null;
   }
 
-  // transcript：切换语言后要恢复的转录本 ID（可选）/ transcript: the transcript ID to restore after a language switch (optional)
+  // transcript：一开始要选中的转录本 ID（可选）/ transcript: the transcript ID to select first (optional)
   async function load({ container, base, genome, geneId, geneKey, pageManifest, transcript }) {
     clear();
     if (!base || !container) return;

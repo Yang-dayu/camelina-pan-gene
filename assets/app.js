@@ -577,6 +577,9 @@ const FLAG_TEXT = {
   candidates_conflict: "Another gene looks better on some measure. It is named under Why. Check before relying on this pick.",
   best_hit_unplaced: "No copy meeting the current rules was found on the expected chromosome, but a good match is on an "
     + "unplaced sequence. It may be the missing copy, not yet assembled into a chromosome.",
+  partial_match: "A gene on the expected chromosome matches part of the query closely, but not enough to count as a "
+    + "homeolog. It may be the same gene with a differently built gene model, for example a fused or split one. Check the "
+    + "gene models before relying on it.",
   near_identical_unconfirmed: "At least 99% identical to the query, with no second check in support. It may be a "
     + "misplaced copy or the result of gene conversion.",
   chosen_by_second_route: "Another gene scored slightly higher, but this one is within 5% and the check through the "
@@ -599,6 +602,10 @@ function flagText(flag) {
 
 // One rule per clause that step 07 writes (07_homeologs.py); a clause is what lies between "; " outside brackets.
 const VIA_HOMEOLOG = "The check through the query's homeolog points to";
+// The partial match of an empty homeolog cell (flag partial_match) and the clause that may follow it.
+const PARTIAL_MATCH_CLAUSE = /^partial match (\S+) on (\S+) \(([\d.]+)% identity, coverage (\d+)\/(\d+), (\d+) aa aligned\)$/;
+const PARTIAL_FUSED_CLAUSE = /^(\S+) may be a fused model that also holds the copy of (\S+)$/;
+const PARTIAL_SHARED_CLAUSE = /^(\S+) is also the homeolog of (\S+)$/;
 const REASON_RULES = [
   [/^second route points to (\S+)$/, `${VIA_HOMEOLOG} a different gene: $1.`],
   [/^second route points to (\S+), whose hit to the query was not stored \(a search reached its hit limit\)$/,
@@ -618,6 +625,12 @@ const REASON_RULES = [
   [/^no hit in this genome$/, "No stored protein match in this annotation."],
   [/^a homeolog-grade copy sits on unplaced sequence (\S+): (\S+) \(([\d.]+)% identity, coverage (\d+)\/(\d+); subgenome unknown\)$/,
     "A good match is on an unplaced sequence: $2 on $1, $3% identity, coverage $4/$5. Its subgenome is unknown."],
+  // 局部匹配（第 7 步第 4 遍）/ partial matches (step 07, pass 4)
+  [PARTIAL_MATCH_CLAUSE, "Partial match: $1 on $2, $3% identity over $6 amino acids, covering $4% of the query and $5% of $1."],
+  [PARTIAL_FUSED_CLAUSE, "$1 may be a fused gene model that also contains the copy of $2."],
+  [PARTIAL_SHARED_CLAUSE, "$1 is also the predicted homeolog of $2."],
+  [/^best partial match (\S+) on (\S+) \(([\d.]+)% identity, coverage (\d+)\/(\d+), (\d+) aa aligned\) is the homeolog of (\S+), which aligns to the same part of it with a higher score$/,
+    "The closest partial match, $1 on $2 ($3% identity, coverage $4/$5), is already the homeolog of $7, which matches the same part of it better. This gene is probably a paralog of $7."],
   [/^no syntenic, OrthoFinder or close \(>= 97% identity\) copy on (\S+)$/,
     "No corresponding gene found on $1 under the current rules: no syntenic or OrthoFinder partner, and no stored copy with at least 97% identity and 80% coverage."],
   [/^close copies only on (\S+)$/, (all, list) => `Copies with at least 97% identity and 80% coverage are only on ${list.replace(/,/g, ", ")}.`],
@@ -761,11 +774,30 @@ function cellEvidenceDescription(cell, genome) {
   }[stateName] || "Open the details to inspect how this candidate was selected.";
 }
 
+// The partial match step 07 names in an empty homeolog cell (flag partial_match), read from the cell's reason:
+// { id, chr, identity, query, target, aligned, fusedWith, sharedWith }, or null when the cell has none.
+function partialMatch(cell) {
+  const c = col.cell;
+  if (!(cell[c.flags] || []).includes("partial_match")) return null;
+  const clauses = reasonClauses(cell[c.reason] || "");
+  for (let i = 0; i < clauses.length; i++) {
+    const m = clauses[i].match(PARTIAL_MATCH_CLAUSE);
+    if (!m) continue;
+    const fused = (clauses[i + 1] || "").match(PARTIAL_FUSED_CLAUSE);
+    const shared = (clauses[i + 1] || "").match(PARTIAL_SHARED_CLAUSE);
+    return { id: m[1], chr: m[2], identity: m[3], query: m[4], target: m[5], aligned: m[6],
+             fusedWith: fused && fused[1] === m[1] ? fused[2] : null,
+             sharedWith: shared && shared[1] === m[1] ? shared[2] : null };
+  }
+  return null;
+}
+
 function openCellDetails(genome, sg, cell) {
   const c = col.cell, hm = state.homeologManifest;
   const row = (label, value) => el("div", { class: "detail-row" }, el("dt", {}, label), el("dd", {}, value));
   const flags = cell[c.flags];
   const details = [];
+  const partial = cell[c.gene_id] === null ? partialMatch(cell) : null;
   if (cell[c.gene_id] !== null) {
     details.push(
       row("Gene", el("span", {}, geneLink(cell[c.gene_id], genome), ` (${genomeLabel(genome)} ${sg}, ${fmt.loc(cell[c.chromosome], cell[c.start], cell[c.end])} bp)`)),
@@ -778,20 +810,30 @@ function openCellDetails(genome, sg, cell) {
     );
   } else {
     details.push(row("Result", `not found under the current rules (${sg} copy in ${genomeLabel(genome)})`));
+    if (partial) details.push(
+      row("Partial match", el("span", {}, geneLink(partial.id, genome),
+        ` (${partial.chr}) · ${partial.identity}% identity · ${partial.aligned} aa aligned · coverage ${partial.query}% of the query / ${partial.target}% of this gene`)),
+      row("What this means", "This gene matches part of the query closely, but not enough to count as a homeolog. "
+        + "It may be the same gene with a differently built gene model; it is not counted as found."));
   }
   // For a candidate to verify, "What this means" already gives the reason.
   if (cell[c.reason] && !isToVerify(cell)) details.push(row("Why", plainReason(cell[c.reason])));
-  if (cell[c.gene_id]) {
-    const direct = pairDetails(genome, cell[c.gene_id]);
+  const paired = cell[c.gene_id] || partial?.id;
+  if (paired) {
+    const direct = pairDetails(genome, paired);
     if (direct.hit || direct.relation) details.push(row("Pairwise evidence",
-      detailsButton("sequence, synteny blocks and source runs", () => openPairDetails(genome, cell[c.gene_id]))));
+      detailsButton("sequence, synteny blocks and source runs", () => openPairDetails(genome, paired))));
   }
   details.push(row("Prediction run", hm.run));
-  if (cell[c.n_alternatives]) {
+  // An empty cell lists only its copy on an unplaced sequence here; its partial match has a row of its own above.
+  const listed = cell[c.gene_id] !== null ? cell[c.alternatives]
+    : flags.includes("best_hit_unplaced") ? cell[c.alternatives].slice(0, 1) : [];
+  const total = cell[c.gene_id] !== null ? cell[c.n_alternatives] : listed.length;
+  if (total) {
     const title = cell[c.gene_id] === null ? "Copy on an unplaced sequence" : cell[c.role] === "ortholog" ? "Other partners" : "Near-equal candidates";
-    details.push(row(`${title} (${cell[c.n_alternatives]})`, el("ul", {}, cell[c.alternatives].map(([id, bits]) =>
+    details.push(row(`${title} (${total})`, el("ul", {}, listed.map(([id, bits]) =>
       el("li", {}, geneLink(id, genome), bits === null ? " (no stored hit)" : ` (${fmt.bits(bits)} bits)`)),
-      cell[c.n_alternatives] > cell[c.alternatives].length ? el("li", { class: "muted" }, `… and ${cell[c.n_alternatives] - cell[c.alternatives].length} more`) : null)));
+      total > listed.length ? el("li", { class: "muted" }, `… and ${total - listed.length} more`) : null)));
   }
   // The flag's own name stays visible in small print: it is what downloaded tables show.
   if (flags.length) details.push(row("Flags", el("ul", {}, flags.map((f) => el("li", {}, flagText(f), " ", el("code", { class: "flag-key" }, f))))));
@@ -818,8 +860,22 @@ function homeologCell(cell, genome, sg, alreadyNamed = null) {
   if (cell[c.gene_id] === null) {
     const unplaced = flags.includes("best_hit_unplaced") ? cell[c.alternatives][0] : null;
     const showUnplaced = unplaced && unplaced[0] !== alreadyNamed;
+    const partial = partialMatch(cell);
     return el("td", { class: "hcell missing" },
       el("div", {}, el("span", { class: "muted" }, "not found under current rules")),
+      partial ? el("div", { class: "hpartial" },
+        el("button", {
+          type: "button", class: "badge partial evidence-help", "aria-label": `partial match. ${flagText("partial_match")}`,
+          onmouseenter: (event) => showEvidenceTooltip(event.currentTarget, flagText("partial_match")),
+          onmouseleave: hideEvidenceTooltip,
+          onfocus: (event) => showEvidenceTooltip(event.currentTarget, flagText("partial_match")),
+          onblur: hideEvidenceTooltip,
+          onkeydown: (event) => { if (event.key === "Escape") hideEvidenceTooltip(); },
+          onclick: open,
+        }, "partial match"), " ", geneLink(partial.id, genome),
+        el("div", { class: "muted small" }, `${partial.identity}% · cov ${partial.query}/${partial.target} · ${partial.aligned} aa`,
+          partial.fusedWith ? el("span", {}, " · possible fused model") : null,
+          partial.sharedWith ? el("span", {}, " · also another gene's homeolog") : null)) : null,
       el("div", { class: "hmeta" },
         showUnplaced ? el("span", {}, "copy on unplaced sequence: ", geneLink(unplaced[0], genome), " ") : null,
         unplaced && !showUnplaced ? el("span", { class: "muted" }, "same unplaced copy ") : null,
@@ -1426,15 +1482,12 @@ function downloadTiles() {
 // with the release name and commit.
 function renderDownloads() {
   const release = CONFIG.release || {}, commit = dataCommit();
-  // 标点随界面语言：中文用全角逗号和句号，冒号后不空格 / punctuation follows the interface language: full-width comma and
-  // full stop in Chinese, and no space after the colon
-  const zh = I18N.lang === "zh";
   $("#data-band-release").replaceChildren(...[
-    zh ? null : " ",
+    " ",
     release.tag ? [el("span", {}, "release"), " ", el("code", {}, release.tag)] : null,
-    release.tag && commit ? (zh ? "，" : ", ") : null,
+    release.tag && commit ? ", " : null,
     commit ? [el("span", {}, "commit"), " ", el("code", {}, commit.slice(0, 8))] : null,
-    zh ? "。" : ".",
+    ".",
   ].flat().filter(Boolean));
   $("#downloads-open").addEventListener("click", openDataInfo);
   $("#downloads").hidden = false;
@@ -2132,10 +2185,6 @@ function setupMenu() {
     event.stopPropagation();
     const open = nav.classList.toggle("menu-open");
     button.setAttribute("aria-expanded", String(open));
-    if (open) {   // 语言下拉若开着就先收起 / fold the language list first if it is open
-      const list = $("#lang-list");
-      if (list) { list.hidden = true; $("#lang-toggle")?.setAttribute("aria-expanded", "false"); }
-    }
   });
   $("#topnav-links").addEventListener("click", (event) => { if (event.target.closest(".nav-link")) close(); });
   document.addEventListener("click", (event) => { if (!nav.contains(event.target)) close(); });
@@ -2161,37 +2210,6 @@ function renderFooter(homeologNote) {
 }
 
 // ---- Lookup flow -----------------------------------------------------------------------------
-
-// 切换语言会重新载入页面：切换前把注释范围、显示条数、展开的行、功能注释面板的转录本和比对行顺序存进会话存储，载入后同一个
-// 基因取回来（只用一次）。基因号和页签本来就在地址里。序列比对页里勾选的基因不在此列。
-// A language switch reloads the page: before it, the annotation selection, hit count, expanded rows and the
-// functional-annotation transcript and alignment row order go into session storage, and the same gene takes them back once after the reload.
-// The gene and the view are in the address anyway. The genes ticked in the Alignment view are not kept.
-const RESTORE_KEY = "pangene-restore";
-
-function saveSelection() {
-  if (!state.record) return;
-  try {
-    sessionStorage.setItem(RESTORE_KEY, JSON.stringify({ id: state.record.id, genome: state.genome, shown: [...state.shown],
-      top: state.top, expanded: [...state.expanded], alignmentOrder: state.alignmentOrder,
-      transcript: window.FunctionalAnnotation?.current?.() || null }));
-  } catch (error) { /* private mode: the selection is lost, as before */ }
-}
-
-function takeSelection(id, genome) {
-  let saved = null;
-  try {
-    saved = JSON.parse(sessionStorage.getItem(RESTORE_KEY) || "null");
-    sessionStorage.removeItem(RESTORE_KEY);
-  } catch (error) { return null; }
-  if (!saved || saved.id !== id || saved.genome !== genome) return null;
-  const genomes = state.manifest.target_genomes;
-  if (Array.isArray(saved.shown)) state.shown = new Set(saved.shown.filter((g) => genomes.includes(g)));
-  if ([5, 10].includes(saved.top)) state.top = saved.top;
-  if (Array.isArray(saved.expanded)) state.expanded = new Set(saved.expanded.filter((g) => genomes.includes(g)));
-  if (Array.isArray(saved.alignmentOrder)) state.alignmentOrder = [...new Set(saved.alignmentOrder.filter((g) => genomes.includes(g)))];
-  return saved;
-}
 
 // Hide the previous gene, so a failed lookup is never read as showing the result of the new one.
 function clearResult() {
@@ -2233,7 +2251,6 @@ async function lookup(id, genome) {
     const record = await geneRecord(g, key);
     if (seq !== state.lookupSeq) return;
     Object.assign(state, { record, genome: g, typed: id, match });
-    const restored = takeSelection(record.id, g);     // 切换语言前记下的选择 / the selection saved before a language switch
     if (!state.shown) state.shown = new Set(state.manifest.target_genomes);
     message(null);
     renderGene();
@@ -2244,7 +2261,7 @@ async function lookup(id, genome) {
       geneId: record.id, geneKey: record.k, apiBase: CONFIG.geneDescriptionApiBase });
     // 功能注释面板：各工具的原始结果，按转录本显示 / functional annotation: each tool's raw results, per transcript
     window.FunctionalAnnotation?.load({ container: $("#function-panel"), base: CONFIG.functionBase, genome: g,
-      geneId: record.id, geneKey: record.k, pageManifest: state.manifest, transcript: restored?.transcript || null });
+      geneId: record.id, geneKey: record.k, pageManifest: state.manifest, transcript: null });
   } catch (error) {
     if (seq !== state.lookupSeq) return;
     message(notAvailable(error), "error");
@@ -2254,6 +2271,21 @@ async function lookup(id, genome) {
 // The URL hash holds the lookup, so a result can be bookmarked or shared: #q=ID&g=GENOME
 function fromHash() {
   const params = new URLSearchParams(location.hash.slice(1));
+  const region = params.has("region") && !params.get("q");
+  document.body.classList.toggle("is-region", region);
+  if (region) {
+    state.lookupSeq++;
+    clearResult();
+    setPageMode(true);
+    message(null);
+    if (CONFIG.functionBase && window.RegionGenes) {
+      window.RegionGenes.open(params);
+      document.title = "Gene Annotations by Region · Camelina sativa Pan-Gene Database";
+    } else message("Gene annotation tables are unavailable.", "error");
+    window.scrollTo({ top: 0 });
+    return;
+  }
+  window.RegionGenes?.close();
   const [view, list] = VIEW_NAMES[params.get("view")] || [];
   if (view && (view !== "alignment" || state.homeologManifest)) state.view = view;
   if (["hits", "related"].includes(params.get("list"))) state.evidence = params.get("list");
@@ -2311,873 +2343,11 @@ function setEvidenceList(list) {
   if (state.record) { renderControls(); renderResults(); }
 }
 
-// ---- Chinese texts / 中文对照表 ----------------------------------------------------------------------
-// ZH_TEXT：整段英文（空白合并后）-> 中文；ZH_PATTERNS：带数字或名字的英文句式；ZH_HTML：index.html 里带 data-i18n 键的段落。
-// ZH_TEXT: a whole English text (whitespace collapsed) -> Chinese; ZH_PATTERNS: English sentences with numbers or names
-// in them; ZH_HTML: the index.html paragraphs that carry a data-i18n key.
-// 嵌套部分先查表，没有就保留英文 / a nested part is looked up first, else its English stays
-const zhPart = (text) => I18N.lookup(text) || text;
-const zhSubject = (gene, verb) => `${gene === "This gene" ? "这个基因" : `${gene} `}${verb === "is" ? "" : "被排除了：它"}`;
-
-const ZH_TEXT = {
-  // 顶栏、首页 / top bar and start page
-  "Skip to content": "跳到正文", "About": "关于", "Data": "数据", "Methods": "方法", "Dataset": "数据集", "Menu": "菜单",
-  "Site": "网站导航", "Close": "关闭", "Switch between light and dark colours": "切换浅色 / 深色",
-  "Camelina sativa Pan-Gene Database: start page": "亚麻荠泛基因数据库：首页",
-  "Camelina sativa Pan-Gene Database": "亚麻荠泛基因数据库",
-  "Camelina sativa · allohexaploid oilseed · 2n = 40 · three subgenomes": "亚麻荠 Camelina sativa · 异源六倍体油料作物 · 2n = 40 · 三个亚基因组",
-  "Gene correspondence, homeologs and functional annotation across 18 annotations of 14 accessions.":
-    "14 个品种 18 套注释中的基因对应关系、部分同源基因与功能注释。",
-  "Gene, transcript or protein ID": "基因、转录本或蛋白 ID", "Genome": "基因组", "any annotation": "任意注释",
-  "Look up": "查询", "Try": "试试", "One example per annotation": "每套注释一个例子",
-  "Loading data description…": "正在载入数据说明…",
-  "Gene, transcript or protein ID, e.g. CsPrytzh.01G000100": "基因、转录本或蛋白 ID，例如 CsPrytzh.01G000100",
-  "Only needed when an ID exists in several annotations": "只有同一个 ID 出现在多套注释里时才需要选",
-  "Looking up…": "正在查询…", "Loading…": "正在载入…",
-  "annotations": "套注释", "accessions": "个品种", "genes per annotation": "每套注释的基因数", "gene families": "个基因家族",
-  "searchable IDs": "可查询的 ID",
-  "DH55 has two annotations and Suneson four; every other accession has one. Click for the table":
-    "DH55 有两套注释，Suneson 有四套，其余品种各一套。点击查看表格",
-  "What the database shows": "本数据库能看什么",
-  "Evidence in every annotation": "每套注释里的证据",
-  "Ranked protein hits, GENESPACE synteny and OrthoFinder orthology for each annotation, with the evidence and alignment metrics behind every pair.":
-    "每套注释中的蛋白命中排名、GENESPACE 共线性和 OrthoFinder 直系同源，并给出每一对背后的证据和比对指标。",
-  "Three subgenome copies": "三个亚基因组拷贝",
-  "Predicted SG1, SG2 and SG3 copies in every annotation. Genes whose position conflicts with the evidence are flagged":
-    "每套注释中预测的 SG1、SG2、SG3 拷贝。位置与证据冲突的基因会标为",
-  ", never silently reassigned.": "，不会被悄悄改派。",
-  "Sequences and alignment": "序列与比对",
-  "Protein and CDS of annotated transcripts, aligned in your browser with Kalign, with FASTA and table downloads.":
-    "注释转录本的蛋白和 CDS，可在浏览器中用 Kalign 比对，并下载 FASTA 和表格。",
-  "Data and downloads": "数据与下载", "Data release and downloads": "数据版本与下载", "Example: FAD2 →": "示例：FAD2 →",
-  "Every view and download on this page reads one fixed release of the public Hugging Face dataset:":
-    "本页所有视图和下载都读取公开 Hugging Face 数据集中固定的同一版：", "release": "版本", "commit": "提交号",
-  "Each transcript's results from six sources (DIAMOND hits to TAIR10, Swiss-Prot and RefSeq, eggNOG-mapper, KofamScan and InterProScan), plus GO and KEGG tables for enrichment.":
-    "每个转录本在六个来源中的结果（DIAMOND 对 TAIR10、Swiss-Prot 和 RefSeq 的命中，eggNOG-mapper、KofamScan 和 InterProScan），另有用于富集分析的 GO 和 KEGG 表格。",
-  "Every file comes from the release this page reads; the panel lists each folder and download.":
-    "所有文件都来自本页读取的这一版；点开后列出每个文件夹和下载入口。",
-  "Every file comes from one pinned release of the public dataset, the same version this page reads.":
-    "每个文件都来自公开数据集中固定的同一版，与本页读取的版本一致。",
-  "File · direct download": "文件 · 直接下载", "Folder · opens the file list": "文件夹 · 打开文件列表",
-  "Links are enabled once the data set is published; until then these files are on the cluster under results/.":
-    "数据集发布后链接才可用；在此之前这些文件在集群的 results/ 下。",
-  // 下载项说明（config.js）/ download labels (config.js)
-  "All genes with their IDs, positions and status": "全部基因及其 ID、位置和状态",
-  "Related genes per query annotation: pairwise evidence and alignment metrics": "按查询注释分的相关基因：成对证据和比对指标",
-  "Predicted SG1/SG2/SG3 copies, group assignments and genes to verify": "预测的 SG1/SG2/SG3 拷贝、组别指派和待核实的基因",
-  "GENESPACE pan-gene tables, one per reference annotation": "GENESPACE 泛基因表，每个参考注释一张",
-  "All-transcript catalog, protein/CDS files and their sequence index": "全部转录本目录、蛋白 / CDS 文件及其序列索引",
-  "Functional annotation per annotation: gene and transcript tables (best Arabidopsis, Swiss-Prot and RefSeq hits, eggNOG, KO, GO, InterPro, Pfam, PANTHER) and GO/KEGG enrichment files":
-    "每套注释的功能注释：基因表和转录本表（拟南芥、Swiss-Prot、RefSeq 最佳命中，eggNOG、KO、GO、InterPro、Pfam、PANTHER）以及 GO / KEGG 富集文件",
-  "How the functional annotation was made: tools and versions, merging rules, file formats and an R enrichment example":
-    "功能注释是怎么做的：工具和版本、合并规则、文件格式和一个 R 富集分析示例",
-  "The complete SQLite query database: stored candidate hits, relations and pan-gene tables for batch work in R or Python":
-    "完整的 SQLite 查询数据库：已存的候选命中、关系和泛基因表，可在 R 或 Python 中批量使用",
-  "How to use the database: tables, the compressed hit records, R and Python examples; query/05_query_data.py queries it from the command line":
-    "数据库用法：各表、压缩的命中记录、R 和 Python 示例；query/05_query_data.py 可在命令行查询",
-  // 页脚 / footer
-  "View dataset": "查看数据集", "Data and methods": "数据与方法",
-  "Homeolog predictions are currently unavailable.": "部分同源预测暂时不可用。",
-  // "关于"和"数据"弹窗 / About and Data panels
-  "About this database": "关于本数据库",
-  "Look up a gene, transcript or protein ID from any Camelina sativa annotation in this release. For every annotation the page shows the gene's likely corresponding genes, its predicted copies on the three subgenomes, and the evidence behind each one.":
-    "输入这一版中任一套亚麻荠注释里的基因、转录本或蛋白 ID。页面会在每套注释中给出这个基因的候选对应基因、它在三个亚基因组上的预测拷贝，以及每一个背后的证据。",
-  "What the page shows": "页面能看什么",
-  "The query's predicted copies on SG1, SG2 and SG3 in every annotation. The highlighted column is the copy that corresponds to the query.":
-    "查询基因在每套注释中 SG1、SG2、SG3 上的预测拷贝。高亮的一列是与查询基因对应的拷贝。",
-  "Ranked protein hits, and every syntenic or OrthoFinder partner, with identity, coverage and block details.":
-    "蛋白命中排名，以及全部共线或 OrthoFinder 伙伴，附一致性、覆盖度和共线块信息。",
-  "Protein and CDS alignment of the chosen copies, computed in your browser with Kalign.":
-    "所选拷贝的蛋白和 CDS 比对，用 Kalign 在你的浏览器里计算。",
-  "Functional annotation": "功能注释",
-  "Each transcript's results from six sources (DIAMOND hits to TAIR10, Swiss-Prot and RefSeq, eggNOG-mapper, KofamScan and InterProScan), with each tool's own scores.":
-    "每个转录本在六个来源中的结果（DIAMOND 对 TAIR10、Swiss-Prot 和 RefSeq 的命中，eggNOG-mapper、KofamScan 和 InterProScan），保留各工具自己的得分。",
-  "Annotations and sources": "注释与来源",
-  "Where each annotation comes from, with gene counts, BUSCO completeness and assembly statistics.":
-    "每套注释的来源，以及基因数、BUSCO 完整度和组装统计。",
-  "How it was built": "怎么做的",
-  "The proteins of all annotations were compared with DIAMOND, and their genes with GENESPACE synteny and OrthoFinder orthology. Homeolog copies are then assigned by fixed rules. A gene whose chromosome position disagrees with this evidence is marked to verify rather than reassigned.":
-    "所有注释的蛋白用 DIAMOND 两两比对，基因用 GENESPACE 共线性和 OrthoFinder 直系同源关联起来，再按固定规则指派部分同源拷贝。染色体位置与这些证据不一致的基因会标为待核实，而不会被改派。",
-  "Methods and data versions": "方法与数据版本",
-  "Please keep in mind": "请注意",
-  "Everything here is a computational prediction from the annotations in this release, not experimental evidence.":
-    "这里的一切都是基于这一版中各套注释的计算预测，不是实验证据。",
-  "A missing hit does not prove absence: the copy may be unplaced, unannotated or below the thresholds.":
-    "没有命中不代表不存在：这个拷贝可能未定位、未被注释，或低于阈值。",
-  "To verify flags a conflict between position and evidence for review; it does not correct an assembly.":
-    "“待核实”提醒复查位置与证据之间的冲突，并不是对组装的修正。",
-  "Citing": "引用",
-  "Please cite the data release by its name and commit, and the papers of the annotations you use.":
-    "请引用数据版本的名字和提交号，以及你用到的注释所对应的论文。",
-  "Data release": "数据版本",
-  "The annotations and databases remain under their providers' terms. JGI data carry the acknowledgments given in the sources table. KEGG data are © Kanehisa Laboratories.":
-    "各注释和数据库仍按其提供方的条款使用。JGI 数据需附上来源表中给出的致谢。KEGG 数据版权属于 Kanehisa Laboratories。",
-  "Every view and download on this page reads one fixed release of the public Hugging Face dataset.":
-    "本页所有视图和下载都读取公开 Hugging Face 数据集中固定的同一版。",
-  "Release": "版本", "Commit": "提交号", "Analysis": "分析", "Annotations": "注释", "Genes": "基因数",
-  "Source database SHA-256": "源数据库 SHA-256", "Open this release on Hugging Face": "在 Hugging Face 上打开这一版",
-  "What the dataset holds": "数据集里有什么",
-  "Gene records, the ID index and every pairwise relation (hits, synteny, OrthoFinder)": "基因记录、ID 索引和全部成对关系（命中、共线性、OrthoFinder）",
-  "Subgenome copies, group calls and the genes to verify": "亚基因组拷贝、组别判定和待核实的基因",
-  "Protein and CDS of annotated transcripts": "注释转录本的蛋白和 CDS",
-  "Functional annotation: each transcript's tool results and per-annotation tables": "功能注释：每个转录本的工具结果和每套注释的表格",
-  "The complete SQLite database, with R and Python examples": "完整的 SQLite 数据库，附 R 和 Python 示例",
-  "Downloads": "下载", "Earlier releases": "更早的版本",
-  "The same 18 annotations, without the functional annotation": "同样的 18 套注释，没有功能注释",
-  "The first release, 15 annotations": "第一版，15 套注释",
-  // 方法弹窗 / Methods dialog
-  "A transcript or protein ID finds its parent gene. Protein comparisons use one representative protein per gene.":
-    "输入转录本或蛋白 ID 会找到它所属的基因。蛋白比较时每个基因用一条代表蛋白。",
-  "Related genes includes all stored syntenic and OrthoFinder partners, including those outside the displayed top hits.":
-    "“相关基因”包括所有已存的共线和 OrthoFinder 伙伴，也包括不在显示的前几名命中里的。",
-  "Same-chromosome synteny and cross-chromosome synteny are reported separately with their source runs. Cross-chromosome relationships do not by themselves establish orthology or translocation. Shared pan-gene membership is not direct pairwise synteny.":
-    "同号染色体共线性和跨染色体共线性分开报告，并注明来源运行。跨染色体关系本身不能确定直系同源或易位。同属一个泛基因条目也不等于两两直接共线。",
-  "Direct synteny was evaluated between same-numbered chromosomes. Shared pan-gene membership does not imply direct synteny between every pair of members.":
-    "直接共线性只在同号染色体之间评估。同属一个泛基因条目，不代表每两个成员之间都直接共线。",
-  "Genes flagged to verify keep their original position. The flag asks for a check; it does not correct the assembly.":
-    "标为待核实的基因保留原来的位置。这个标记只是提醒核查，并不修正组装。",
-  "To verify, by gene: each other annotation that has a syntenic partner for the gene votes for the chromosome of its best partner there; a partner on another chromosome counts only at ≥99% identity and ≥80% coverage of both proteins. The gene is flagged when more than half of the votes go to other chromosomes and the leading one has at least 3 votes and at least half of all votes. To verify, by region: a gene inside a region of such genes (at least 3 toward the same chromosome, at most 20 genes apart, at least half of the genes in the region) is flagged with the region, whatever its own result. Downloaded tables write these two cases as vote and stretch.":
-    "待核实（按基因）：其他注释中有这个基因共线伙伴的，按它在那里的最佳伙伴所在的染色体投票；伙伴在另一条染色体上时，只有一致性 ≥99% 且两个蛋白的覆盖度都 ≥80% 才计票。超过一半的票投给其他染色体，且得票最多的那条染色体至少有 3 票、至少占全部票数的一半时，这个基因被标记。待核实（按区段）：位于一段这类基因之中的基因（至少 3 个指向同一条染色体，彼此相隔不超过 20 个基因，且至少占这一段基因的一半），不管自己的结果如何，都随这一段一起标记。下载的表格里，这两种情况分别写作 vote 和 stretch。",
-  "Consider sequence identity and coverage together. A short, high-identity match requires review of the gene models.":
-    "序列一致性和覆盖度要一起看。很短但一致性很高的匹配，需要检查基因模型。",
-  "Homeolog assignments are computational predictions. Cross-checked means the protein match agrees with a second check: a reverse match within the query annotation, or a path through the query's homeolog in its own annotation. The two checks share input data, so this is not independent validation. A missing match does not prove that a gene is absent.":
-    "部分同源基因的指派是计算预测。“交叉核对一致”表示蛋白匹配与第二项核对结果相同：要么是查询注释内的反向匹配，要么是经查询基因在其所在注释中的部分同源基因的核对。两项核对用到部分相同的输入数据，所以这不是独立验证。没有匹配不代表基因不存在。",
-  "Data version details": "数据版本信息", "Run ID": "运行编号", "Protein-hit data exported": "蛋白命中数据导出日期",
-  "ID index updated": "ID 索引更新日期", "Homeolog data exported": "部分同源数据导出日期", "Evidence identifiers": "证据编号",
-  "Orthogroups are identified by the run ID and orthogroup name. Pan-gene entries also require the reference annotation and entry number.":
-    "直系同源组由运行编号和组名确定；泛基因条目还需要参考注释和条目编号。",
-  // 首页数字下的面板 / panels under the start-page figures
-  "Loading the annotation figures…": "正在载入注释统计…",
-  "Accession": "品种", "Annotation and source": "注释与来源", "Contig": "Contig", "On": "位于", "Not in an": "未进入",
-  "orthogroup": "直系同源组", "Position to verify": "待核实位置", "Details": "详情", "Complete": "完整", "Missing": "缺失",
-  "Contig continuity after splitting at runs of at least 10 N; see the definition below": "在不少于 10 个 N 处切开后的 contig 连续性；定义见下方",
-  "On Chr01–20": "位于 Chr01–20", "Not in orthogroup": "未进入直系同源组", "To verify": "待核实",
-  "Assembly": "组装", "· annotation": "· 注释", "Chromosomes:": "染色体：", "genetic map": "遗传图谱",
-  "synteny to DH55 v2": "按 DH55 v2 共线性", "synteny to DH55, Hi-C checked": "按 DH55 共线性，经 Hi-C 核对",
-  "synteny to Prytzh": "按 Prytzh 共线性", "Unavailable": "不可用", "Assembly figures unavailable": "组装统计不可用",
-  "source to be added": "来源待补",
-  "Improved DH55 assembly (CsaDH55) with Helixer gene models, Parkin lab, AAFC Saskatoon":
-    "改进的 DH55 组装（CsaDH55）与 Helixer 基因模型，Parkin 实验室，AAFC Saskatoon",
-  "Assembly of Kagale et al. 2014 (AAFC Saskatoon), corrected": "Kagale et al. 2014 的组装（AAFC Saskatoon），经过校正",
-  "used as the reference in that paper; the annotation files are not deposited there": "该论文以它为参考；注释文件没有随论文公开",
-  "JGI annotation v1.1 of the Suneson assembly; JGI proposal 507613, PI C. Lu (Montana State University)":
-    "Suneson 组装的 JGI 注释 v1.1；JGI 项目 507613，负责人 C. Lu（Montana State University）",
-  "unpublished (JGI analysis completed 2025-10-03)": "未发表（JGI 分析完成于 2025-10-03）",
-  "JGI CSP 505836 (BAP), PI D. Kliebenstein": "JGI CSP 505836（BAP），负责人 D. Kliebenstein",
-  "Sequenced under JGI proposal 507613, PI C. Lu (Montana State University)": "在 JGI 项目 507613 下测序，负责人 C. Lu（Montana State University）",
-  "named CN113691 in Bird et al. 2024 and on the JGI genome portal": "在 Bird et al. 2024 和 JGI 基因组门户中写作 CN113691",
-  "Assembly continuity": "组装连续性", "Chromosomes built": "染色体构建",
-  "Assembly figures are currently unavailable.": "组装统计暂时不可用。",
-  "Complete copies per complete BUSCO": "每个完整 BUSCO 的完整拷贝数", "Not in an orthogroup": "未进入直系同源组",
-  "Contig N50": "Contig N50", "Chromosomes": "染色体", "On Chr01–Chr20": "位于 Chr01–Chr20",
-  "At least half of the total contig length is in segments this long or longer. Values are recomputed from the assembly FASTA by splitting at runs of at least 10 N; runs of 1–9 N remain inside segments. Mb means 1,000,000 bp. This measures continuity, not base accuracy or whether joins are correct. Scaffold N50 in Details uses whole FASTA records, including gaps.":
-    "总 contig 长度中至少一半落在不短于这个长度的片段里。数值由组装 FASTA 重新计算：在不少于 10 个 N 的地方切开，1–9 个 N 仍算在片段内。Mb 表示 1,000,000 bp。它衡量的是连续性，不是碱基准确度，也不是拼接是否正确。详情里的 scaffold N50 按整条 FASTA 记录计算（含缺口）。",
-  "How the contigs were joined into Chr01–Chr20: with the accession's own Hi-C contacts or a genetic map, or by synteny to another genome (Prytzh or DH55). In an assembly ordered by synteny, the chromosome-scale order is taken from that genome, so agreement with that genome is not independent evidence. Details give the method, its source, the assembly size and how much of it lies outside Chr01–Chr20.":
-    "contig 是怎样连成 Chr01–Chr20 的：用该品种自己的 Hi-C 接触或遗传图谱，或者按另一个基因组（Prytzh 或 DH55）的共线性排列。按共线性排列的组装，染色体尺度的顺序取自那个基因组，所以与那个基因组一致并不是独立证据。详情给出方法、来源、组装大小，以及有多少不在 Chr01–Chr20 上。",
-  "Genes placed on the 20 chromosomes. Placement is needed for a homeolog prediction but does not guarantee one: a placed gene can lack a usable protein, fall below the evidence thresholds or have a position to verify.":
-    "定位在 20 条染色体上的基因。定位是做部分同源预测的前提，但不保证一定有预测：已定位的基因也可能没有可用的蛋白、低于证据阈值，或位置待核实。",
-  "Analysed genes (on Chr01–Chr20 with a usable protein) that this OrthoFinder run placed in no orthogroup, with their share of the analysed genes. This does not mean that other annotations lack similar sequences, and it is not by itself evidence of a wrong gene model.":
-    "已分析的基因（在 Chr01–Chr20 上且有可用蛋白）中，这次 OrthoFinder 运行没有归入任何直系同源组的基因，以及它们占已分析基因的比例。这不代表其他注释里没有相似序列，本身也不能证明基因模型有错。",
-  "Genes whose chromosome disagrees with the other annotations, either the gene itself or the genes around it (rules under Methods). A flag asks for a check; it does not prove the position wrong. The assembly may be misjoined, the accession may carry a real rearrangement, or the annotations that disagree may share one layout (11 JGI assemblies were ordered on Prytzh).":
-    "染色体与其他注释不一致的基因，可能是这个基因本身，也可能是它周围的基因（规则见“方法”）。标记只是提醒核查，并不证明位置错了：可能是组装拼错了，可能这个品种真的有重排，也可能持不同意见的注释共用同一种排布（11 个 JGI 组装是按 Prytzh 排序的）。",
-  "When annotations disagree, these figures give background only; judge a specific gene by its coverage, synteny and gene-model structure. The numbers:":
-    "各注释结果不一致时，这些数字只作背景参考；判断某个具体基因，请看它的覆盖度、共线性和基因模型结构。数据文件：",
-  "JGI data use: the ten CSP 505836 annotations carry the notice “These sequence data were produced under JGI CSP 505836, Pangenomic comparison of structural variation driving recurrent network evolution in Brassicaceae metabolism (BAP), and made available by the Department of Energy’s Joint Genome Institute”; CAM70, CAM116 and SunesonJGI (proposal 507613) carry “These sequence data were made available by the Department of Energy’s Joint Genome Institute”.":
-    "JGI 数据使用说明：十套 CSP 505836 注释要求注明“These sequence data were produced under JGI CSP 505836, Pangenomic comparison of structural variation driving recurrent network evolution in Brassicaceae metabolism (BAP), and made available by the Department of Energy’s Joint Genome Institute”；CAM70、CAM116 和 SunesonJGI（项目 507613）要求注明“These sequence data were made available by the Department of Energy’s Joint Genome Institute”。",
-  "Genes per annotation": "每套注释的基因数",
-  "Every gene model of each annotation, including genes without a usable protein. The annotations of one accession (DH55, Suneson) differ at least partly because they were made differently, often on different assemblies, so a difference here does not show that the plants differ.":
-    "每套注释的全部基因模型，包括没有可用蛋白的基因。同一个品种的几套注释（DH55、Suneson）数量不同，至少部分是因为注释方法不同，而且常常基于不同的组装，所以这里的差异并不说明植物本身不同。",
-  "How many accessions share each gene family": "每个基因家族在多少个品种中出现",
-  "Show the numbers as a table": "以表格显示数字", "Accessions": "品种数", "Gene families": "基因家族数", "Share": "比例",
-  "Gene families by the number of accessions that have them": "按拥有品种数统计的基因家族",
-  // 查询控件 / lookup controls
-  "View": "视图", "List": "列表", "Show": "显示", "Homeologs": "部分同源基因", "Evidence": "证据", "Alignment": "序列比对",
-  "Ranked hits": "命中排名", "Related genes": "相关基因", "Top 5": "前 5", "Top 10": "前 10",
-  "Download this result (TSV)": "下载当前结果（TSV）", "Change": "更改", "Done": "完成", "Select all": "全选",
-  "Clear selection": "清空选择", "Evidence list": "证据列表", "Number of hits": "命中数", "Annotation selection": "注释选择",
-  "The query's predicted copies on SG1, SG2 and SG3 in every annotation; the highlighted column is the copy that corresponds to the query":
-    "查询基因在每套注释中 SG1、SG2、SG3 上的预测拷贝；高亮的一列是与查询基因对应的拷贝",
-  "Ranked protein hits and every syntenic or OrthoFinder partner in each annotation": "每套注释中的蛋白命中排名，以及全部共线或 OrthoFinder 伙伴",
-  "Choose available genes and transcripts before aligning their sequences": "先选择可用的基因和转录本，再比对它们的序列",
-  "The best protein hits in each annotation, ranked by bit score": "每套注释中按比特得分排序的最佳蛋白命中",
-  "Every syntenic or OrthoFinder partner, whatever its hit rank": "全部共线或 OrthoFinder 伙伴，不论命中排名",
-  "Save what this view shows, for all selected annotations, as a tab-separated file": "把当前视图显示的内容（所有选中的注释）保存为制表符分隔文件",
-  // 基因卡片 / gene card
-  "Genomic location": "基因组位置", "Representative protein": "代表蛋白", "Pan-gene entries": "泛基因条目", "Not available": "无",
-  "Standard member": "标准成员", "Added via orthology": "经直系同源加入", "Additional array member": "串联重复额外成员",
-  "Other membership": "其他成员类型", "View members →": "查看成员 →", "No pan-gene entry recorded": "没有记录泛基因条目",
-  "On an unplaced sequence": "在未定位序列上", "No protein available for comparison": "没有可比较的蛋白",
-  "Results use this gene's representative protein.": "结果使用这个基因的代表蛋白。",
-  "This gene has no usable representative protein for comparison.": "这个基因没有可用于比较的代表蛋白。",
-  // 部分同源页 / Homeologs view
-  "The highlighted": "高亮的",
-  "is the query's own subgenome: the gene that corresponds to the query in each annotation. The other two columns are its predicted homeologs on the other subgenomes.":
-    "是查询基因自身所在的亚基因组：每套注释中与查询基因对应的基因。另外两列是它在另外两个亚基因组上预测的部分同源基因。",
-  "(group set by its neighbourhood on this composite chromosome)": "（组别由它在这条复合染色体上的邻近基因决定）",
-  "(its homeolog group on this composite chromosome is uncertain)": "（它在这条复合染色体上的部分同源组不确定）",
-  "Annotation names": "注释名称", "Subgenome copies": "亚基因组拷贝", "Evidence labels": "证据标记",
-  "The seven homeolog groups": "七个部分同源组", "Group": "组",
-  "* Composite chromosome: one segment in each of two groups.": "* 复合染色体：两段分属两个组。",
-  "Sources:": "来源：", "Martin et al. 2022, Table 4 (groups)": "Martin et al. 2022，表 4（分组）",
-  "Chaudhary et al. 2020 (subgenome names)": "Chaudhary et al. 2020（亚基因组命名）",
-  "Annotation": "注释", "homeolog": "部分同源基因", "corresponding gene": "对应基因", "Choose sequences": "选择序列",
-  "top hit": "最佳命中", "· unplaced": "· 未定位", "evidence": "证据", "details": "详情", "why?": "原因？",
-  "not found under current rules": "按当前规则未找到", "copy on unplaced sequence:": "未定位序列上的拷贝：",
-  "same unplaced copy": "同一个未定位拷贝", "search list full": "搜索名单已满", "no stored hit ·": "没有已存命中 ·", "check": "需核查",
-  "Check this pick": "请核查这个选择", "The search list was full": "搜索名单已满",
-  "the query": "查询基因", "to verify": "待核实", "synteny + OrthoFinder": "共线性 + OrthoFinder", "synteny only": "仅共线性",
-  "OrthoFinder only": "仅 OrthoFinder", "sequence only (≥ 97% identity)": "仅序列（一致性 ≥ 97%）", "partner supported": "伙伴基因支持",
-  "cross-checked": "交叉核对一致", "sequence only": "仅序列", "sequence only, near-equal candidates": "仅序列，有相近候选",
-  "found via homeolog": "经部分同源基因找到", "synteny": "共线性", "cross-chromosome synteny": "跨染色体共线性",
-  "protein sequence": "蛋白序列",
-  "This is the query gene itself.": "这就是查询基因本身。",
-  "These genes sit in conserved gene order, and OrthoFinder also links them. This is computational support, not experimental proof.":
-    "这两个基因的基因顺序保守（共线），OrthoFinder 也把它们联系在一起。这是计算上的支持，不是实验证明。",
-  "These genes sit in conserved gene order. No OrthoFinder link was recorded.":
-    "这两个基因的基因顺序保守（共线），但没有记录到 OrthoFinder 联系。",
-  "OrthoFinder links these genes, but this analysis found no direct conserved gene order between them.":
-    "OrthoFinder 把这两个基因联系在一起，但本次分析未检测到它们之间有直接的共线关系。",
-  "A close protein match, with no direct synteny or OrthoFinder link recorded.":
-    "这是一个相近的蛋白匹配，没有记录到直接的共线或 OrthoFinder 联系。",
-  "Open the details to inspect the evidence for this candidate.": "打开详情查看这个候选的证据。",
-  "The gene the query's homeolog maps to could not be used as the check, so this gene was checked through another syntenic or OrthoFinder partner of that homeolog.":
-    "查询基因的部分同源基因所对应的基因不能用于核对，所以改用这个部分同源基因的另一个共线或 OrthoFinder 伙伴来核对。",
-  "This gene is the best match on the other subgenome, and its own best match back is the query gene.":
-    "这个基因是另一个亚基因组上的最佳匹配，反过来它的最佳匹配也正是查询基因。",
-  "The direct protein match and the check through the query's homeolog in its own annotation both point to this gene.":
-    "直接的蛋白匹配，和经查询基因在其所在注释中的部分同源基因所做的核对，都指向这个基因。",
-  "The homeolog used for this check is itself not cross-checked.": "用于这次核对的部分同源基因本身也没有通过交叉核对。",
-  "The two checks share input data, so this is not independent or experimental proof.":
-    "两项核对用到部分相同的输入数据，所以这不是独立的或实验上的证明。",
-  "This gene passes the protein identity and coverage limits on the expected chromosome, but no second check supports it.":
-    "这个基因在预期的染色体上达到了蛋白一致性和覆盖度的要求，但没有第二项核对支持它。",
-  "Several genes match almost equally well. This is one of them; compare the others before choosing.":
-    "有几个基因匹配得几乎一样好，这里显示的是其中之一；选择前请比较其他候选。",
-  "The direct protein match is weak or missing, so this gene was found through the query's homeolog in its own annotation.":
-    "直接的蛋白匹配很弱或没有，所以这个基因是通过查询基因在其所在注释中的部分同源基因找到的。",
-  "Open the details to inspect how this candidate was selected.": "打开详情查看这个候选是怎么选出来的。",
-  "This is a candidate only: its position or subgenome needs checking, so it is not a confirmed corresponding gene or homeolog.":
-    "这只是一个候选：它的位置或亚基因组需要核查，不是已确认的对应基因或部分同源基因。",
-  "See its pairwise evidence and the position notice.": "请查看它的成对证据和位置说明。",
-  "Corresponding genes across annotations are selected using protein matches, OrthoFinder and synteny between chromosomes with the same number. Homeologs are predicted from protein similarity and chromosome groups. Cross-checked means that the query’s homeolog in its own annotation maps to the same candidate in another annotation, or, within the query annotation, the candidate’s best qualifying reverse match is the query. Cross-chromosome synteny is shown in Evidence and helps flag positions to verify. Homeolog predictions do not require direct synteny.":
-    "各注释之间的对应基因，根据蛋白匹配、OrthoFinder 和同号染色体之间的共线性选出。部分同源基因根据蛋白相似性和染色体组别预测。“交叉核对一致”表示：查询基因在其所在注释中的部分同源基因，在另一套注释里对应到同一个候选；或者在查询基因所在的注释内，候选基因合格的最佳反向匹配正是查询基因。跨染色体共线性列在“证据”页里，也帮助标记待核实的位置。部分同源预测不要求直接共线。",
-  // 标记的白话说明（FLAG_TEXT）/ plain flag text (FLAG_TEXT)
-  "Chosen by synteny or OrthoFinder. No protein match to the query is stored.":
-    "由共线性或 OrthoFinder 选出，没有存下与查询基因的蛋白匹配。",
-  "Another gene looks better on some measure. It is named under Why. Check before relying on this pick.":
-    "另一个基因在某些方面看起来更好，名字写在“原因”里。依赖这个选择之前请先核查。",
-  "No copy meeting the current rules was found on the expected chromosome, but a good match is on an unplaced sequence. It may be the missing copy, not yet assembled into a chromosome.":
-    "预期的染色体上未找到符合当前标准的拷贝，但未定位序列上有一个较好的匹配。它可能就是缺失的那个拷贝，只是还没有组装进染色体。",
-  "At least 99% identical to the query, with no second check in support. It may be a misplaced copy or the result of gene conversion.":
-    "与查询基因至少 99% 相同，但没有第二项核对支持。它可能是放错位置的拷贝，也可能来自基因转换。",
-  "Another gene scored slightly higher, but this one is within 5% and the check through the homeolog points to it.":
-    "另一个基因得分略高，但这个基因与它相差不到 5%，而且经部分同源基因的核对指向它。",
-  "The check through the query's homeolog points to a different gene, named under Why.":
-    "经查询基因的部分同源基因核对，指向另一个基因，名字写在“原因”里。",
-  "The gene the query's homeolog maps to could not be used as the check, for example because of a fused or split gene model, so another partner of the homeolog was used.":
-    "查询基因的部分同源基因所对应的基因不能用于核对，例如基因模型被融合或拆开，所以改用了这个部分同源基因的另一个伙伴。",
-  "The homeolog used for this check has no second check of its own.": "用于这次核对的部分同源基因自己没有第二项核对。",
-  "The homeolog group for this gene is uncertain.": "这个基因的部分同源组尚不确定。",
-  "None fell on this chromosome, so a copy here may have been cut off.": "其中没有落在这条染色体上的，所以这里的拷贝可能被截掉了。",
-  "This gene, or a candidate left out of this cell, is on a chromosome that disagrees with other annotations. Its position needs checking.":
-    "这个基因，或被排除在这个格子之外的某个候选，所在的染色体与其他注释不一致。它的位置需要核查。",
-  // 原因句里的固定句子（REASON_RULES）/ fixed sentences of the reasons (REASON_RULES)
-  "Found through the query's homeolog in its own annotation.": "通过查询基因在其所在注释中的部分同源基因找到。",
-  "The direct protein match is below 80% identity or 50% coverage.": "直接的蛋白匹配低于 80% 一致性或 50% 覆盖度。",
-  "No direct protein match to the query is stored.": "没有存下与查询基因的直接蛋白匹配。",
-  "No stored protein match in this annotation.": "这套注释中没有已存的蛋白匹配。",
-  "The search list was full, so the match may not have been reported.": "搜索名单已满，这个匹配可能没有进入报告结果。",
-  "Its subgenome is unknown.": "它的亚基因组未知。",
-  "It may not have been assembled into a chromosome.": "它可能还没有被组装进染色体。",
-  "Another gene may be the better pick.": "另一个基因可能是更好的选择。",
-  "It may be a fragment, or the query may be two genes merged into one model.": "它可能是一个片段，也可能查询基因是两个基因被合并成的模型。",
-  "The query may be a fragment, or that gene may be a fused gene model.": "可能查询基因是一个片段，也可能那个基因是融合的基因模型。",
-  "Its position needs checking.": "它的位置需要核查。",
-  "Its position and subgenome need checking.": "它的位置和亚基因组需要核查。",
-  "Its own synteny gives no answer.": "它自己的共线性给不出结果。",
-  "No homeolog group was assigned.": "没有指派部分同源组。",
-  "no usable protein": "没有可用的蛋白", "not assigned": "未指派",
-  "This candidate is selected for alignment only.": "这个候选只用于比对。",
-  "No subgenome assignment was recorded.": "没有记录亚基因组指派。",
-  "The query gene's annotated transcripts.": "查询基因的注释转录本。", "Why?": "原因？",
-  "Subgenome predictions are unavailable, so the closest sequence match in each annotation is shown instead.":
-    "亚基因组预测不可用，所以改为显示每套注释中序列最接近的匹配。",
-  "Loading the corresponding genes…": "正在载入对应基因…",
-  "No corresponding gene was identified in another annotation under the current rules, so most cells are expected to be empty.":
-    "按当前规则，在其他注释中没有找到对应基因，所以大多数格子会是空的。",
-  // 格子详情弹窗 / cell details dialog
-  "Gene": "基因", "Role": "角色", "What this means": "含义", "Protein match": "蛋白匹配", "Result": "结果", "Why": "原因",
-  "Pairwise evidence": "成对证据", "Prediction run": "预测运行", "Flags": "标记", "See also": "另见",
-  "candidate — position / subgenome to verify": "候选——位置 / 亚基因组待核实",
-  "corresponding gene (same subgenome as the query)": "对应基因（与查询基因同一亚基因组）",
-  "the query itself": "查询基因本身", "predicted homeolog": "预测的部分同源基因",
-  "no stored protein hit to the query": "没有与查询基因的已存蛋白命中",
-  "sequence, synteny blocks and source runs": "序列、共线块和来源运行",
-  "(no stored hit)": "（没有已存命中）",
-  "— including hits on other chromosomes and unplaced sequences.": "——包括其他染色体和未定位序列上的命中。",
-  // 成对详情弹窗 / pair details dialog
-  "Query": "查询基因", "Target": "目标基因", "Protein alignment": "蛋白比对", "Aligned region": "比对区域", "Search": "搜索",
-  "Same-chromosome synteny": "同号染色体共线性", "Cross-chromosome synteny": "跨染色体共线性",
-  "Cross-chromosome interpretation": "跨染色体关系的解读", "Shared pan-gene entries": "共享的泛基因条目",
-  "Direct relations": "直接关系", "Provenance": "数据来源", "none recorded": "没有记录", "unknown search": "未知搜索",
-  "No hit stored for this pair. Absence from reported hits does not establish biological absence.":
-    "这对基因没有已存的命中。报告的命中里没有，不代表生物学上不存在。",
-  "Conserved gene order from the all-chromosome run. It can reflect homeology or structural differences; it does not confirm an ortholog or a translocation.":
-    "来自全染色体运行的保守基因顺序。它可能反映部分同源关系或结构差异，但不能确认直系同源或易位。",
-  "OrthoFinder does not list them as orthologs": "OrthoFinder 没有把它们列为直系同源",
-  "none with the query annotation as reference": "以查询注释为参考时没有",
-  "none: not a recorded syntenic or OrthoFinder partner": "没有：不是已记录的共线或 OrthoFinder 伙伴",
-  // 证据页 / Evidence view
-  "Location": "位置", "Bits": "比特得分", "E-value": "E 值", "Identity %": "一致性 %", "Aln len": "比对长度",
-  "Query cov %": "查询覆盖度 %", "Target cov %": "目标覆盖度 %", "self": "自身", "No hits to show.": "没有可显示的命中。",
-  "query annotation": "查询注释", "candidate": "候选",
-  "Choose a gene": "选择基因", "Choose a transcript": "选择转录本",
-  "No candidate selected under the current rules": "按当前规则没有选出候选",
-  "No default protein; choose an available transcript.": "没有默认蛋白；请选择一个可用的转录本。",
-  "Query or target coverage is below 80%.": "查询或目标覆盖度低于 80%。",
-  "Cross-chromosome": "跨染色体", "Unplaced": "未定位",
-  "Loading selected protein sequences…": "正在载入所选的蛋白序列…",
-  "Loading and validating the matching CDS sequences…": "正在载入并核对对应的 CDS 序列…",
-  "CDS codons will follow the protein alignment.": "CDS 密码子将跟随蛋白比对排列。",
-  "Cancel alignment": "取消比对", "You can run it again.": "可以重新运行。",
-  "The search list was full, so more similar genes may exist": "搜索名单已满，可能还有更多相似基因",
-  "anchor": "锚点", "cross-chr anchor": "跨染色体锚点", "cross-chr synteny": "跨染色体共线", "same entry": "同一条目",
-  "partial": "部分匹配", "Direct syntenic anchor pair": "直接共线锚点对", "Direct syntenic pair": "直接共线对",
-  "Listed as orthologs by OrthoFinder": "OrthoFinder 列为直系同源", "Same pan-gene entry (query annotation as reference)": "同一泛基因条目（以查询注释为参考）",
-  "Local match: one coverage below 50%. Check the annotation structure.": "局部匹配：有一个覆盖度低于 50%。请检查注释结构。",
-  "Rank": "排名", "Synteny runs / blocks": "共线性运行 / 共线块", "Orthogroups": "直系同源组", "Shared entries": "共享条目",
-  "no stored hit": "没有已存命中", "No syntenic or OrthoFinder partner recorded in this annotation.": "这套注释中没有记录到共线或 OrthoFinder 伙伴。",
-  "No annotation selected.": "没有选中注释。",
-  "searched, hits reported": "已搜索，有命中", "searched, nothing reported (not proof of absence)": "已搜索，没有报告命中（不代表不存在）",
-  "the query gene has no representative protein": "查询基因没有代表蛋白", "no search covered this query and target": "没有搜索覆盖这一对查询和目标",
-  // 最佳匹配总表（没有亚基因组预测时）/ best-hit summary (without a subgenome prediction)
-  "Best sequence hit": "最佳序列命中", "Query / target cov %": "查询 / 目标覆盖度 %", "Notes": "备注", "unplaced": "未定位",
-  "other chromosome": "其他染色体", "best hit not related": "最佳命中无关联",
-  "Best hit covers less than half of one protein": "最佳命中覆盖不到其中一个蛋白的一半",
-  "Best hit is on a sequence not assembled into a chromosome": "最佳命中在未组装进染色体的序列上",
-  "The best hit has no synteny or OrthoFinder link; a related gene ranks lower": "最佳命中没有共线或 OrthoFinder 联系；有关联的基因排名更靠后",
-  "The search list was full (25 matches)": "搜索名单已满（25 个匹配）",
-  "Click a row to show the top hits and every related gene in that annotation. “Direct relations” counts syntenic and OrthoFinder partners, whatever their hit rank.":
-    "点击一行，显示这套注释中的前几名命中和全部相关基因。“直接关系”统计共线和 OrthoFinder 伙伴，不论命中排名。",
-  // 待核实 / position to verify
-  "Position / subgenome to verify": "位置 / 亚基因组待核实",
-  "This gene keeps its original position. The genes below are candidates only: they have no assigned subgenome and are not confirmed.":
-    "这个基因保留原来的位置。下面的基因都只是候选：它们没有指派亚基因组，也没有得到确认。",
-  "Original location": "原始位置", "Why it is flagged": "标记原因",
-  "Nearby genes: many genes around it point to another chromosome, so it is flagged with them.": "周围的基因：它周围有很多基因指向另一条染色体，所以跟着一起被标记。",
-  "This gene: among other annotations that have a syntenic partner for it, most place that partner on a different chromosome.": "这个基因：在有它的共线伙伴的其他注释中，多数把伙伴放在另一条染色体上。",
-  "Chromosome suggested by other annotations": "其他注释指向的染色体", "Not settled": "未确定", "Where other annotations place it": "其他注释把它放在哪里",
-  "Not counted: cross-chromosome partners in fewer than 3 annotations": "未统计：有跨染色体伙伴的注释不到 3 套", "No result": "没有结果", "Flagged region": "标记区段",
-  "How this gene was flagged": "这个标记是怎么来的", "Inspect the underlying pairwise evidence.": "请查看底层的成对证据。",
-  "Candidate": "候选基因", "Status / evidence": "状态 / 证据", "No pairwise evidence recorded": "没有记录成对证据",
-  "No syntenic or OrthoFinder candidate was recorded in this annotation.": "这套注释中没有记录到共线或 OrthoFinder 候选。",
-  "top hits and related genes": "前几名命中和相关基因",
-  // 泛基因条目弹窗 / pan-gene entry dialog
-  "Standard member is a GENESPACE membership category, not a confidence score. Added via orthology means linked to the entry's representative by OrthoFinder; it does not imply a direct match to every member.":
-    "“标准成员”是 GENESPACE 的成员类别，不是置信度。“经直系同源加入”指通过 OrthoFinder 与条目的代表基因相连，不代表与每个成员都直接匹配。",
-  "Chromosome": "染色体", "Membership": "成员类型", "Your query": "你的查询", "Technical details": "技术细节",
-  "Original flag": "原始标记", "Interpolated chromosome": "插值染色体", "Gene-order position": "基因顺序位置", "Not assigned": "未分配",
-  // 功能注释面板 / functional annotation panel
-  "Computational predictions from six sources, with each tool's own scores.": "六个来源的计算预测，保留各工具自己的得分。",
-  "Transcript": "转录本", "(representative)": "（代表）", "Annotation tool": "注释工具",
-  "Arabidopsis gene": "拟南芥基因", "Symbol": "符号", "Description": "描述", "Identity (%)": "一致性（%）",
-  "Aligned (aa)": "比对长度（aa）", "Query cov. (%)": "查询覆盖度（%）", "Subject cov. (%)": "目标覆盖度（%）",
-  "Bit score": "比特得分", "Swiss-Prot entry": "Swiss-Prot 条目", "Protein": "蛋白", "Organism": "物种",
-  "RefSeq protein": "RefSeq 蛋白",
-  "DIAMOND blastp (sensitive mode): E-value ≤ 1e-5, identity ≥ 30%, and at least 50% of both proteins aligned. Top 5 Arabidopsis genes, best isoform of each (TAIR10 proteins from Ensembl Plants).":
-    "DIAMOND blastp（sensitive 模式）：E 值 ≤ 1e-5，一致性 ≥ 30%，且两个蛋白都至少有 50% 参与比对。列出前 5 个拟南芥基因，每个基因取最佳的异构体（TAIR10 蛋白来自 Ensembl Plants）。",
-  "DIAMOND blastp (sensitive mode): E-value ≤ 1e-5, identity ≥ 30%, and at least 50% of both proteins aligned. Top 5 hits.":
-    "DIAMOND blastp（sensitive 模式）：E 值 ≤ 1e-5，一致性 ≥ 30%，且两个蛋白都至少有 50% 参与比对。列出前 5 个命中。",
-  "Preferred name": "首选名称", "COG category": "COG 类别", "Seed ortholog": "起始直系同源基因（seed ortholog）", "Orthologous groups": "直系同源组",
-  "Annotation level": "注释层级", "KEGG pathway": "KEGG 通路", "KEGG module": "KEGG 模块", "KEGG reaction": "KEGG 反应",
-  "KEGG reaction class": "KEGG 反应类别", "BiGG reaction": "BiGG 反应", "Show GO terms": "显示 GO 术语", "obsolete": "已废弃",
-  "unknown category": "未知类别",
-  "eggNOG-mapper transfers annotation from orthologs found in eggNOG (Viridiplantae). GO terms are inferred from those orthologs, not from experiments on this gene.":
-    "eggNOG-mapper 从 eggNOG（绿色植物）中找到的直系同源基因转移注释。GO 术语来自这些直系同源基因，不是对这个基因做的实验。",
-  "eggNOG-mapper reported no annotation for this protein.": "eggNOG-mapper 没有为这个蛋白报告注释。",
-  "KofamScan reported no row for this protein.": "KofamScan 没有为这个蛋白报告任何行。",
-  "InterProScan found no match in any of its member databases.": "InterProScan 在所有成员数据库中都没有找到匹配。",
-  "Above threshold": "超过阈值", "Definition": "定义", "Threshold": "阈值", "Score": "得分", "Yes": "是", "No": "否",
-  "Database": "数据库", "Signature": "特征码", "Start": "起点", "End": "终点", "Score or E-value": "得分或 E 值",
-  "InterPro entry": "InterPro 条目", "from InterPro": "来自 InterPro", "from PANTHER": "来自 PANTHER",
-  "Every InterProScan match, sorted by position. GO terms come from the InterPro entry (InterPro2GO) or the PANTHER family. MobiDBLite marks disordered regions and Coils coiled coils.":
-    "全部 InterProScan 匹配，按位置排序。GO 术语来自 InterPro 条目（InterPro2GO）或 PANTHER 家族。MobiDBLite 标出无序区，Coils 标出卷曲螺旋。",
-  "Download this table (TSV)": "下载此表（TSV）", "Download all for this gene (JSON)": "下载这个基因的全部结果（JSON）",
-  "This tool's rows for the selected transcript, as a tab-separated file": "所选转录本在这个工具中的各行，制表符分隔文件",
-  "Every transcript and tool for this gene, with the column names": "这个基因所有转录本和工具的结果，附列名",
-  "About these results": "关于这些结果", "an internal stop codon": "含内部终止密码子",
-  "the functional annotation was built from a different data release": "功能注释来自另一个数据版本",
-  // 序列比对 / alignment
-  "Loading genes and transcript options…": "正在载入基因和转录本选项…", "Loading the candidate gene list…": "正在载入候选基因列表…",
-  "Compare copies in": "比较拷贝：", "Alignment subgenome": "比对的亚基因组", "Alignment selection": "比对选择",
-  "Candidate genes and transcripts": "候选基因和转录本", "Include": "纳入", "Protein (aa)": "蛋白（aa）",
-  "Predicted pick": "预测选择", "predicted pick": "预测选择", "CDS: translation verified": "CDS：翻译已核对",
-  "Default transcript": "默认转录本",
-  "Run alignment": "开始比对", "Select all genes": "全选基因", "Clear genes": "清空基因", "Download selection (TSV)": "下载所选（TSV）",
-  "Drag the handles to set the order of the alignment rows.": "拖动注释名前的手柄，调整比对结果的行顺序。",
-  "Drag to reorder; use Arrow Up or Arrow Down when focused.": "拖动调整顺序；获得焦点后也可按上下方向键移动。",
-  "Reset order": "恢复默认顺序", "Default annotation order restored.": "已恢复默认注释顺序。",
-  "Stored comparison of the original query and target representative proteins. Selecting another transcript does not recalculate these values.":
-    "原始查询基因与目标基因代表蛋白之间的已存比较。改选其他转录本不会重新计算这些数值。",
-  "Identity in the original representative-protein alignment": "原始代表蛋白比对中的一致性",
-  "Fraction of each protein covered by the original alignment": "原始比对覆盖每个蛋白的比例",
-  "Alignment result": "比对结果", "location unavailable": "位置不可用", "lower coverage": "覆盖度较低", "Lower coverage": "覆盖度较低",
-  "coverage unavailable": "覆盖度不可用", "Choose at least two genes to run an alignment.": "至少选两个基因才能比对。",
-  "Why no candidate?": "为什么没有候选？", "Query gene": "查询基因", "query gene": "查询基因", "Sequence alternative": "备选序列",
-  "sequence match": "序列匹配", "Match scores still use the default transcript.": "匹配得分仍按默认转录本计算。",
-  "Candidate genes": "候选基因", "Genes without an available sequence cannot be selected.": "没有可用序列的基因不能选。",
-  "Selection changed. Run alignment to compare the selected genes.": "选择已改变。点“开始比对”比较所选基因。",
-  "Selection changed. Run alignment to compare the selected transcripts.": "选择已改变。点“开始比对”比较所选转录本。",
-  "No stored candidate is available.": "没有可用的已存候选。", "Query transcripts": "查询转录本",
-  "Run again": "重新比对", "Download alignment (FASTA)": "下载比对（FASTA）", "Download proteins (FASTA)": "下载蛋白（FASTA）",
-  "Download members (TSV)": "下载成员（TSV）", "Annotation / gene": "注释 / 基因", "Conservation": "保守度",
-  "Scroll horizontally for the full alignment. Numbers refer to alignment columns; “-” is a gap and X is an unknown residue. Conservation is the most frequent known residue divided by all displayed proteins, including rows with gaps.":
-    "横向滚动查看完整比对。数字是比对列号；“-”是空位，X 是未知残基。保守度 = 出现最多的已知残基数 ÷ 显示的蛋白总数（有空位的行也算在内）。",
-  "Hydrophobic": "疏水", "Basic": "碱性", "Acidic": "酸性", "Polar": "极性",
-  "Alignment method and sequence source": "比对方法与序列来源",
-  "Kalign 3.3.1: --format fasta; default protein scoring and gap penalties. The recorded protein normalization is retained; source sequences and normalization records remain in the data files.":
-    "Kalign 3.3.1：--format fasta；使用默认的蛋白打分和空位罚分。保留已记录的蛋白规范化；原始序列和规范化记录都在数据文件里。",
-  "Sequences load on demand. Choosing transcripts changes this alignment only; gene-level evidence is unchanged.":
-    "序列按需载入。改选转录本只影响这个比对，基因层面的证据不变。",
-  "Sequence data index": "序列数据索引", "Kalign source and license": "Kalign 源代码与许可", "Sequence type": "序列类型",
-  "Aligned amino acids": "比对后的氨基酸", "Aligned coding bases": "比对后的编码碱基", "Residue colour key": "残基颜色说明",
-  "CDS (bases)": "CDS（碱基）", "Sequence alignment · selected genes": "序列比对 · 所选基因",
-  "Sequence alignment · selected transcripts": "序列比对 · 所选转录本", "CDS sequences": "CDS 序列",
-  "Representative proteins": "代表蛋白", "Alignment cancelled.": "比对已取消。",
-  "Download CDS alignment (FASTA)": "下载 CDS 比对（FASTA）", "Download CDS (FASTA)": "下载 CDS（FASTA）", "Ambiguous": "不确定",
-  "CDS codons follow the protein alignment: each protein gap becomes three base gaps. Numbers are CDS alignment columns, not genomic coordinates. Terminal stop codons are retained in the original CDS download and excluded from this view. Ambiguous bases do not contribute to conservation. Bases are displayed in uppercase; downloads retain source case.":
-    "CDS 密码子跟随蛋白比对：蛋白的每个空位变成三个碱基空位。数字是 CDS 比对列号，不是基因组坐标。末端终止密码子保留在原始 CDS 下载文件里，但不在这个视图中显示。不确定的碱基不计入保守度。碱基一律以大写显示；下载文件保留原始大小写。",
-  "Each verified CDS codon follows the selected transcript's protein alignment. CDS translation, identifiers and checksums must match that exact protein.":
-    "每个经核对的 CDS 密码子都跟随所选转录本的蛋白比对。CDS 的翻译、ID 和校验值必须与那条蛋白完全一致。",
-  "Alignment exceeded its time limit. Try fewer or shorter proteins.": "比对超时。请减少蛋白数量或换短一些的蛋白。",
-  "The browser alignment engine could not run. Please reload and try again.": "浏览器比对引擎无法运行。请刷新页面后再试。",
-  "This browser does not support the WebAssembly worker required for alignment.": "这个浏览器不支持比对所需的 WebAssembly worker。",
-  "Protein alignment failed.": "蛋白比对失败。",
-  // 消息 / messages
-  "A file needed for this query is missing from the published dataset. Please try again later.": "已发布的数据集中缺少这次查询需要的文件，请稍后再试。",
-};
-
-// 带数字、名字的句式；替换可以是字符串（$1…）或函数（返回 null 表示不翻）
-// Sentences with numbers or names; a replacement is a string ($1…) or a function (null means: leave it in English)
-const ZH_PATTERNS = [
-  [/^(.+) · Camelina sativa Pan-Gene Database$/, "$1 · 亚麻荠泛基因数据库"],
-  [/^(\d+) annotations$/, "$1 套注释"],
-  [/^(\d+) accessions$/, "$1 个品种"],
-  [/^(\d+) annotations of (\d+) accessions; click for their sources, BUSCO and placement$/, "$2 个品种的 $1 套注释；点击查看来源、BUSCO 和定位比例"],
-  [/^From ([\d,]+) \((.+)\) to ([\d,]+) \((.+)\); click for every annotation$/, "从 $1（$2）到 $3（$4）；点击查看每套注释"],
-  [/^([\d,]+) OrthoFinder gene families; ([\d,]+) occur in all (\d+) accessions\. Click for the distribution$/,
-    "$1 个 OrthoFinder 基因家族，其中 $2 个在全部 $3 个品种中都有。点击查看分布"],
-  [/^Data from (\d+) Camelina sativa annotations\.$/, "数据来自 $1 套亚麻荠注释。"],
-  [/^Data from (\d+) Camelina sativa annotations · run (\S+) · commit (\w+)$/, "数据来自 $1 套亚麻荠注释 · 运行 $2 · 提交号 $3"],
-  [/^Protein hits are ranked by bit score\. Each search reports up to (\d+) targets; supplementary searches may add further candidates\.$/,
-    "蛋白命中按比特得分排序。每次搜索最多报告 $1 个目标；补充搜索可能加入更多候选。"],
-  // 注释与来源表 / Annotations and sources
-  [/^(\d+) annotations of (\d+) accessions · run (\S+)$/, "$2 个品种的 $1 套注释 · 运行 $3"],
-  [/^([\d,]+) by gene · ([\d,]+) by region$/, "按基因 $1 · 按区段 $2"],
-  [/^([\d,]+) bp; recomputed from the assembly FASTA$/, "$1 bp；由组装 FASTA 重新计算"],
-  [/^([\d,]+) of ([\d,]+) genes$/, "$2 个基因中的 $1 个"],
-  [/^([\d,]+) of ([\d,]+) analysed genes$/, "$2 个已分析基因中的 $1 个"],
-  [/^([\d,]+) of ([\d,]+) analysed genes \((.+)\)$/, "$2 个已分析基因中的 $1 个（$3）"],
-  [/^Details for (.+)$/, "$1 的详情"],
-  [/^same assembly as (.+)$/, "与 $1 为同一组装"],
-  [/^(.+) in ([\d,]+) sequences \(FASTA records\); (.+) on Chr01–Chr20, (.+) on ([\d,]+) other sequences?$/,
-    "$1，共 $2 条序列（FASTA 记录）；$3 在 Chr01–Chr20 上，$4 在其余 $5 条序列上"],
-  [/^(.+) in ([\d,]+) sequences \(FASTA records\); all on Chr01–Chr20$/, "$1，共 $2 条序列（FASTA 记录）；全部在 Chr01–Chr20 上"],
-  [/^Contig N50 ([\d,]+) bp \(([\d.,]+) Mb\); scaffold N50 ([\d,]+) bp \(([\d.,]+) Mb\)\. ([\d,]+) gaps? of 10 or more N \((.+) in all\); ([\d,]+) contigs after splitting at them\.$/,
-    "Contig N50 $1 bp（$2 Mb）；scaffold N50 $3 bp（$4 Mb）。$5 个不少于 10 个 N 的缺口（共 $6）；按缺口切开后有 $7 个 contig。"],
-  [/^(.+)\. Source: (.+)\.$/, "$1。来源：$2。"],
-  [/^BUSCO \(n = ([\d,]+)\)$/, "BUSCO（n = $1）"],
-  [/^1 copy ([\d,]+) · 2 copies ([\d,]+) · 3 copies ([\d,]+) · 4 or more ([\d,]+)$/, "1 个拷贝 $1 · 2 个拷贝 $2 · 3 个拷贝 $3 · 4 个及以上 $4"],
-  [/^([\d,]+) in all; ([\d,]+) analysed \(on Chr01–Chr20 with a usable protein\); not analysed: ([\d,]+) with a protein off Chr01–Chr20, ([\d,]+) without a usable protein$/,
-    "共 $1；已分析 $2 个（在 Chr01–Chr20 上且有可用蛋白）；未分析：$3 个有蛋白但不在 Chr01–Chr20 上，$4 个没有可用蛋白"],
-  [/^([\d,]+): ([\d,]+) by gene, ([\d,]+) by region$/, "$1：按基因 $2，按区段 $3"],
-  [/^BUSCO (\S+) in protein mode with (\S+) \(([\d,]+) conserved genes\), one representative protein per gene, the same for every annotation\. C complete, M missing; Details add S single-copy, D duplicated, F fragmented and the number of complete copies\. In this hexaploid a high D is expected; a high C does not show that all three subgenome copies are complete\.$/,
-    "BUSCO $1 蛋白模式，谱系 $2（$3 个保守基因），每个基因一条代表蛋白，所有注释都一样。C 为完整，M 为缺失；详情里另有 S 单拷贝、D 重复、F 片段化，以及完整拷贝数。在这个六倍体中 D 高是预期的；C 高并不说明三个亚基因组拷贝都完整。"],
-  [/^The annotation figures could not be loaded \((.+)\)\. Close and reopen this panel to try again\.$/, "注释统计载入失败（$1）。关掉这个面板再打开即可重试。"],
-  [/^Assembly figures could not be loaded \((.+)\)\. N50 is unavailable; close and reopen this panel to retry\.$/, "组装统计载入失败（$1）。N50 暂不可用；关掉面板再打开即可重试。"],
-  // 基因数和家族面板 / gene-count and family panels
-  [/^([\d,]+) in all (\d+) annotations$/, "全部 $2 套注释共 $1 个"],
-  [/^([\d,]+) families from ([\d,]+) genes$/, "$1 个家族，来自 $2 个基因"],
-  [/^Number of accessions with the family \(of (\d+)\)$/, "含有该家族的品种数（共 $1 个）"],
-  [/^In 1 accession only: ([\d,]+) families \(([\d.]+%)\)$/, "只在 1 个品种中：$1 个家族（$2）"],
-  [/^In all (\d+) accessions \(core\): ([\d,]+) families \(([\d.]+%)\)$/, "在全部 $1 个品种中（核心）：$2 个家族（$3）"],
-  [/^In (\d+) accessions: ([\d,]+) families \(([\d.]+%)\)$/, "在 $1 个品种中：$2 个家族（$3）"],
-  [/^([\d,]+) families \(([\d,]+) genes, (\d+)% of the genes in families\) occur in all (\d+) accessions\. Most families seen in only one or two accessions involve only DH55 and Suneson, the two accessions with annotations made outside the JGI pipeline: ([\d,]+) are only in Suneson, ([\d,]+) only in DH55 and ([\d,]+) only in DH55 and Suneson, and ([\d,]+) of them contain no gene from a JGI-pipeline annotation\. The (\d+) accessions annotated only by the JGI pipeline have 0–(\d+) accession-specific families each\. These columns therefore probably reflect how the annotations were made more than differences between accessions\.$/,
-    "$1 个家族（$2 个基因，占家族内基因的 $3%）在全部 $4 个品种中都有。只在一两个品种中出现的家族，大多只涉及 DH55 和 Suneson——只有这两个品种有 JGI 流程之外做的注释：$5 个只在 Suneson 中，$6 个只在 DH55 中，$7 个只在 DH55 和 Suneson 中，其中 $8 个不含任何 JGI 流程注释的基因。只用 JGI 流程注释的 $9 个品种，每个只有 0–$10 个品种特有家族。所以这几列更可能反映注释的做法，而不是品种之间的差异。"],
-  [/^A family is an OrthoFinder orthogroup: genes that OrthoFinder groups as descending from one ancestral gene, judged by protein similarity across the (\d+) annotations\. It is not a homeolog group: in (\S+), (\d+)% of the families that contain a \2 gene hold one such gene, (\d+)% two, (\d+)% three and (\d+)% four or more, so most families do not hold all three subgenome copies of a locus; the groups G1–G7 above are a chromosome map, not a similarity cluster\. ([\d,]+) genes were not placed in any family\.$/,
-    "一个家族是一个 OrthoFinder 直系同源组：OrthoFinder 按 $1 套注释之间的蛋白相似性，判定为来自同一个祖先基因的一组基因。它不是部分同源组：以 $2 为例，在含 $2 基因的家族中，$3% 只含 1 个 $2 基因，$4% 含 2 个，$5% 含 3 个，$6% 含 4 个以上，所以多数家族并不包含一个位点的全部三个亚基因组拷贝；上面的 G1–G7 是按染色体划分的组，不是相似性聚类。$7 个基因没有归入任何家族。"],
-  // 查询和基因卡片 / lookup and gene card
-  [/^ID “(.+)” was not found in (.+)\. IDs are case-sensitive\.$/, "在 $2 中找不到 ID “$1”。ID 区分大小写。"],
-  [/^ID “(.+)” was not found\. IDs are case-sensitive\.$/, "找不到 ID “$1”。ID 区分大小写。"],
-  [/^“(.+)” matches multiple genes; choose one:$/, "“$1” 对应多个基因，请选择一个："],
-  [/^“(.+)” is part of the merged gene ID (.+)\. (.+)$/, (all, typed, id, note) => `“${typed}” 是合并基因 ID ${id} 的一部分。${zhPart(note)}`],
-  [/^“(.+)” maps to gene (.+)\. (.+)$/, (all, typed, id, note) => `“${typed}” 对应基因 ${id}。${zhPart(note)}`],
-  [/^Could not load the data description \(manifest\.json\): (.+)$/, "无法载入数据说明（manifest.json）：$1"],
-  [/^Could not load the data: (.+)$/, "无法载入数据：$1"],
-  [/^(.+) bp · ([+-]) strand$/, "$1 bp · $2 链"],
-  [/^View (\d+) entr(?:y|ies)$/, "查看 $1 个条目"],
-  [/^Reference annotation: (.+)\. An entry can contain several copies; being in an entry is not a direct pairwise match\.$/,
-    "参考注释：$1。一个条目可以包含多个拷贝；同属一个条目不等于两两直接匹配。"],
-  [/^Entry (\d+)$/, "条目 $1"],
-  [/^(\d+) of (\d+) selected$/, "已选 $1/$2"],
-  // 部分同源页 / Homeologs view
-  [/^(SG\d) column$/, "$1 列"],
-  [/^Show (G\d+) in the figure$/, "在图中显示 $1"],
-  [/^(\S+) is on (\S+), subgenome (SG\d), homeolog group (G\d+):$/, "$1 位于 $2，亚基因组 $3，部分同源组 $4："],
-  [/^([\d.]+)% · cov ([\d.]+)\/([\d.]+) ·$/, "$1% · 覆盖 $2/$3 ·"],
-  [/^\+(\d+) candidates?$/, "+$1 个候选"],
-  [/^Choose genes and transcripts for (SG\d)$/, "选择 $1 的基因和转录本"],
-  [/^No subgenome prediction for (\S+): (.+)\. The closest sequence match in each annotation is shown instead\.$/,
-    (all, id, note) => `${id} 没有亚基因组预测：${zhPart(note)}。改为显示每套注释中序列最接近的匹配。`],
-  [/^(\S+) is not one of Chr01-Chr20$/, "$1 不在 Chr01–Chr20 之中"],
-  [/^Each cell: gene · identity · coverage of the query \/ of that gene · evidence · other candidates\. Subgenome names: (.+?)\. (Corresponding genes across .+)$/,
-    (all, naming, caveat) => "每个格子：基因 · 一致性 · 覆盖度（查询基因 / 该基因）· 证据 · 其他候选。亚基因组命名依 "
-      + naming.replace("; homeolog groups based on ", "；部分同源组基于 ") + "。" + zhPart(caveat)],
-  // 证据标签的读屏文字："标签. 说明" / screen-reader text of an evidence badge: "label. explanation"
-  [/^(the query|to verify|synteny \+ OrthoFinder|synteny only|OrthoFinder only|sequence only \(≥ 97% identity\)|partner supported|cross-checked|sequence only|sequence only, near-equal candidates|found via homeolog)\. (.+)$/,
-    (all, label, text) => `${zhPart(label)}。${zhPart(text)}`],
-  // 证据种类连在一起（"A + B"）/ evidence kinds joined ("A + B")
-  [/^(?:synteny|cross-chromosome synteny|OrthoFinder|protein sequence|found via homeolog|the query)(?: \+ (?:synteny|cross-chromosome synteny|OrthoFinder|protein sequence|found via homeolog|the query))+$/,
-    (all) => all.split(" + ").map(zhPart).join(" + ")],
-  [/^to verify · (.+)$/, (all, kinds) => `待核实 · ${zhPart(kinds)}`],
-  // Sentences of flags and reasons with gene names or numbers; a text of several sentences is split in lookup()
-  [/^The search keeps at most (\d+) matches per protein, and the list was full\.$/, "每个蛋白的搜索最多保留 $1 个匹配，这次名单已满。"],
-  [/^The check through the query's homeolog points to a different gene: (\S+)\.$/, "经查询基因的部分同源基因核对，指向另一个基因：$1。"],
-  [/^The check through the query's homeolog points to (\S+), but no match to the query is stored\.$/,
-    "经查询基因的部分同源基因核对，指向 $1，但没有存下它与查询基因的匹配。"],
-  [/^The check through the query's homeolog points to (\S+), but its protein match is below 80% identity or 50% coverage\.$/,
-    "经查询基因的部分同源基因核对，指向 $1，但它的蛋白匹配低于 80% 一致性或 50% 覆盖度。"],
-  [/^The check through the query's homeolog points to (\S+), but that gene is on the other part of a composite chromosome\.$/,
-    "经查询基因的部分同源基因核对，指向 $1，但这个基因在复合染色体的另一段上。"],
-  [/^(\S+) on (\S+) matches, but it lies on the other part of that composite chromosome \(group (G\d+)\)\.$/,
-    "$2 上的 $1 能匹配上，但它在这条复合染色体的另一段上（$3 组）。"],
-  [/^Matches on (\S+) are below 80% identity or 50% coverage\.$/, "$1 上的匹配低于 80% 一致性或 50% 覆盖度。"],
-  [/^The only matches on (\S+) that pass the limits are genes whose position needs checking\.$/, "$1 上达到要求的匹配全都是位置待核实的基因。"],
-  [/^No stored protein match on (\S+)\.$/, "$1 上没有已存的蛋白匹配。"],
-  [/^A good match is on an unplaced sequence: (\S+) on (\S+), ([\d.]+)% identity, coverage (\d+)\/(\d+)\.$/,
-    "未定位序列上有一个较好的匹配：$2 上的 $1，一致性 $3%，覆盖度 $4/$5。"],
-  [/^The best copy is on an unplaced sequence: (\S+) on (\S+), ([\d.]+)% identity, coverage (\d+)\/(\d+)\.$/,
-    "最好的拷贝在未定位序列上：$2 上的 $1，一致性 $3%，覆盖度 $4/$5。"],
-  [/^No corresponding gene found on (\S+) under the current rules: no syntenic or OrthoFinder partner, and no stored copy with at least 97% identity and 80% coverage\.$/,
-    "按当前规则，$1 上未找到对应基因：既没有共线或 OrthoFinder 伙伴，也没有已存的一致性达到 97% 且覆盖度达到 80% 的拷贝。"],
-  [/^It has cross-chromosome partners in fewer than (\d+) annotations, too few to judge on its own\.$/,
-    "它只在不到 $1 套注释中有跨染色体伙伴，太少，无法单独判断。"],
-  [/^Copies with at least 97% identity and 80% coverage are only on (\S+(?:, \S+)*)\.$/, "一致性达到 97% 且覆盖度达到 80% 的拷贝只在 $1 上。"],
-  [/^Syntenic or OrthoFinder partners are only on (\S+(?:, \S+)*)\.$/, "共线或 OrthoFinder 伙伴只在 $1 上。"],
-  [/^(\S+) has more evidence: both synteny and OrthoFinder\.$/, "$1 的证据更多：共线性和 OrthoFinder 都有。"],
-  [/^(\S+) is a complete, near-identical copy \(([\d.]+)% identical\)\.$/, "$1 是一个完整且几乎相同的拷贝（一致性 $2%）。"],
-  [/^(\S+) is the syntenic anchor at this position\.$/, "$1 是这个位置的共线锚点。"],
-  [/^(\S+) is near-identical \(([\d.]+)%\) but covers only (\d+)% of the query\.$/, "$1 几乎相同（$2%），但只覆盖查询基因的 $3%。"],
-  [/^(\S+) is near-identical \(([\d.]+)%\) but only (\d+)% of it aligns\.$/, "$1 几乎相同（$2%），但它只有 $3% 比对上。"],
-  [/^(\S+) has a much higher score: (\d+) bits against (\d+)\.$/, "$1 的得分高得多：$2 比特对 $3 比特。"],
-  [/^(This gene|\S+) (is|was left out: it is) on (\S+) here, but (\d+) of (\d+) annotations place its syntenic partner on (\S+(?: or \S+)*)\.$/,
-    (all, gene, verb, on, n, total, where) => `${zhSubject(gene, verb)}在这里位于 ${on}，`
-      + `但 ${total} 套注释中有 ${n} 套把它的共线伙伴放在 ${where.replace(/ or /g, " 或 ")} 上。`],
-  [/^(This gene|\S+) (is|was left out: it is) on (\S+) here, but its syntenic partners point to (\S+(?: or \S+)*), (\d+) of (\d+) annotations each\.$/,
-    (all, gene, verb, on, where, n, total) => `${zhSubject(gene, verb)}在这里位于 ${on}，`
-      + `但它的共线伙伴指向 ${where.replace(/ or /g, " 或 ")}，${total} 套注释中各有 ${n} 套。`],
-  [/^(This gene|\S+) (is|was left out: it is) on (\S+) here, in a ([\d.]+)–([\d.]+) Mb region where (\d+) of (\d+) genes point to (\S+)\.$/,
-    (all, gene, verb, on, from, to, n, total, target) => `${zhSubject(gene, verb)}在这里位于 ${on} 的 ${from}–${to} Mb 区段，`
-      + `这个区段 ${total} 个基因中有 ${n} 个指向 ${target}。`],
-  [/^Taken alone, its syntenic partners in (\d+) annotations point to: (.+)\.$/, "单看这个基因：$1 套注释中，共线伙伴指向 $2。"],
-  [/^In the Homeologs view: (.+)$/, (all, text) => `在部分同源视图中：${zhPart(text)}`],
-  [/^to verify — (.+)$/, (all, kinds) => `待核实 — ${zhPart(kinds)}`],
-  [/^Aligning (\d+) proteins in your browser…$/, "正在浏览器中比对 $1 条蛋白…"],
-  [/^Columns ([\d,]+)–([\d,]+) of ([\d,]+)$/, "第 $1–$2 列，共 $3 列"],
-  [/^(\S+) \(default\) · ([\d,]+) aa$/, "$1（默认）· $2 aa"],
-  // A candidate's label in the alignment chooser
-  [/^(\S+) · (\S+|location unavailable)( · .*(?:identity|bits|lower coverage|coverage unavailable|predicted pick|suggested).*)$/,
-    (all, gene, place, rest) => `${gene} · ${zhPart(place)}${rest.replace(/([\d.]+%) identity/, "一致性 $1").replace(/([\d,]+) bits/, "$1 比特")
-      .replace("lower coverage", "覆盖度较低").replace("coverage unavailable", "覆盖度不可用").replace("predicted pick", "预测选择").replace("suggested", "建议")}`],
-  // Relation counts in the best-hit table
-  [/^(\d+) \(((?:\d+ )?(?:synteny\+OrthoFinder|synteny|OrthoFinder|cross-chr)(?:, \d+ (?:synteny\+OrthoFinder|synteny|OrthoFinder|cross-chr))*)\)$/,
-    (all, total, kinds) => `${total}（${kinds.replace(/synteny\+OrthoFinder/g, "共线性+OrthoFinder").replace(/\bsynteny\b/g, "共线性").replace(/cross-chr/g, "跨染色体").replace(/, /g, "，")}）`],
-  // 详情弹窗 / details dialogs
-  [/^(\S+): (SG\d) copy in (.+)$/, "$1：$3 中的 $2 拷贝"],
-  [/^(\S+): candidate in (.+)$/, "$1：$2 中的候选基因"],
-  [/^\((\S+) unassigned, (.+)\)$/, "（$1 未分配，$2）"],
-  [/^([\d.]+)% identity, coverage ([\d.]+)% of the query \/ ([\d.]+)% of this gene, (\d+) bits, rank (\d+) among all stored candidates in (.+)$/,
-    "一致性 $1%，覆盖查询基因 $2% / 该基因 $3%，$4 比特，在 $6 的全部已存候选中排第 $5"],
-  [/^not found under the current rules \((\S+) copy in (.+)\)$/, "按当前规则未找到（$2 中的 $1 拷贝）"],
-  [/^(Copy on an unplaced sequence|Other partners|Near-equal candidates) \((\d+)\)$/,
-    (all, title, n) => `${{ "Copy on an unplaced sequence": "未定位序列上的拷贝", "Other partners": "其他伙伴基因",
-      "Near-equal candidates": "相近候选" }[title]}（${n}）`],
-  [/^\(([\d,]+) bits\)$/, "（$1 比特）"],
-  [/^… and (\d+) more$/, "……还有 $1 个"],
-  [/^top hits and related genes in (.+)$/, "$1 中的前几名命中和相关基因"],
-  [/^(\d+) bits, E-value (\S+), identity ([\d.]+)%, alignment length ([\d,]+) aa$/, "$1 比特，E 值 $2，一致性 $3%，比对长度 $4 aa"],
-  [/^query ([\d,]+)–([\d,]+) \(([\d.]+)% of the query protein\); target ([\d,]+)–([\d,]+) \(([\d.]+)% of the target protein\)$/,
-    "查询 $1–$2（查询蛋白的 $3%）；目标 $4–$5（目标蛋白的 $6%）"],
-  [/^(\S+) \((\S+) proteins\) against (\S+) \((\S+)\), at most (\d+) targets reported, target database ([\d,]+) residues$/,
-    (all, query, qScope, target, tScope, max, letters) => {
-      const scope = (s) => ({ placed: "已定位", unplaced: "未定位", all: "全部" }[s] || s);
-      return `${query}（${scope(qScope)}蛋白）对 ${target}（${scope(tScope)}）搜索，最多报告 ${max} 个目标，目标库 ${letters} 个残基`;
-    }],
-  [/^orthogroup (\S+) \(run (\S+)\)$/, "直系同源组 $1（运行 $2）"],
-  [/^(entry \S+(?:, entry \S+)*) with (.+) as reference annotation, run (\S+)$/,
-    (all, entries, frame, run) => `${entries.replace(/entry /g, "条目 ").replace(/, /g, "、")}（运行 ${run}，参考注释 ${frame}）`],
-  [/^run (\S+); source database SHA-256 (\S+); block and orthogroup IDs are valid only within this run\.$/,
-    "运行 $1；源数据库 SHA-256 $2；共线块和直系同源组的编号只在这次运行内有效。"],
-  // 共线块名称（可能几个连在一起）：只换 "(anchor)" 和"未归入共线块"两处 / synteny block names (possibly several joined):
-  // only "(anchor)" and the no-block text change; the last argument is the whole text
-  [/\(anchor\)|syntenic region \(no block assigned\)/,
-    (...args) => args.at(-1).replace(/ \(anchor\)/g, "（锚点）").replace(/syntenic region \(no block assigned\)/g, "共线区域（未归入共线块）")],
-  [/^Ranked after the top (\d+)$/, "排在前 $1 名之后"],
-  [/^Cross-chromosome (anchor pair|syntenic pair) from (.+)\. This does not by itself establish orthology or a translocation\.$/,
-    (all, kind, run) => `来自 ${run} 的跨染色体${kind === "anchor pair" ? "锚点对" : "共线对"}。仅凭这一点不能确定直系同源或易位。`],
-  [/^Pan-gene entry (\d+)$/, "泛基因条目 $1"],
-  [/^(\d+) members? across (\d+) annotations? · reference annotation (.+)$/, "$1 个成员，分布在 $2 套注释中 · 参考注释 $3"],
-  [/^Run (\S+) · reference annotation (\S+) · pgID (\S+)\. Cite this combination; entry numbers differ between reference annotations\. Interpolated positions use gene order, not base pairs\.$/,
-    "运行 $1 · 参考注释 $2 · pgID $3。引用时请写全这一组合：不同参考注释的条目编号不同。插值位置按基因顺序，不是碱基位置。"],
-  // 证据页 / Evidence view
-  [/^(\d+) candidates?$/, "$1 个候选"],
-  [/^Hits in (.+)$/, "$1 中的命中"],
-  [/^Related genes in (.+)$/, "$1 中的相关基因"],
-  [/^(\d+) near-equal$/, "$1 个相近"],
-  [/^Best hit is on (\S+), not (\S+)$/, "最佳命中在 $1 上，不在 $2 上"],
-  [/^(\d+) other hits? within 95% of the best bit score$/, "另有 $1 个命中的比特得分在最佳值的 95% 以内"],
-  [/^(.+) bp · ([\d.]+)% identity · (\d+) bits$/, "$1 bp · 一致性 $2% · $3 比特"],
-  // 待核实 / position to verify
-  [/^(.+) bp\. Here ([\d,]+) of ([\d,]+) genes point to (\S+)\. These limits mark what to check; they are not proven rearrangement breakpoints\.$/,
-    "$1 bp。这里 $3 个基因中有 $2 个指向 $4。这个范围只是提示要核查的位置，不是已证实的重排断点。"],
-  [/^(\d+) of (\d+) candidates shown here\. Evidence → Related genes lists every stored pairwise relationship\.$/,
-    "这里显示 $2 个候选中的 $1 个。证据 → 相关基因 列出全部已存的成对关系。"],
-  // 功能注释面板 / functional annotation panel
-  [/^Transcript \((\d+)\)$/, "转录本（$1）"],
-  [/^(.+) · representative · ([\d,]+) aa$/, "$1 · 代表 · $2 aa"],
-  [/^(.+) · representative$/, "$1 · 代表"],
-  [/^(.+) · no protein sequence$/, "$1 · 没有蛋白序列"],
-  [/^(.+) · excluded by QC$/, "$1 · 已被质控排除"],
-  [/^· protein ([\d,]+) aa$/, "· 蛋白 $1 aa"],
-  [/^GO terms \((\d+)\)$/, "GO 术语（$1）"],
-  [/^No (TAIR10|Swiss-Prot|RefSeq) hit\. DIAMOND blastp \(sensitive mode\): E-value ≤ 1e-5, identity ≥ 30%, and at least 50% of both proteins aligned\.$/,
-    "没有 $1 命中。DIAMOND blastp（sensitive 模式）：E 值 ≤ 1e-5，一致性 ≥ 30%，且两个蛋白都至少有 50% 参与比对。"],
-  [/^(\d+) rows? above the KO's own score threshold \(the KO assignments\)\. Showing (\d+) of the (\d+) rows? KofamScan reported for this protein: every row above its threshold, then the next rows in KofamScan's order\.$/,
-    "$1 行超过该 KO 自己的得分阈值（即 KO 指派）。显示 KofamScan 对这个蛋白报告的 $3 行中的 $2 行：先是所有超过阈值的行，再按 KofamScan 的顺序补上后面的行。"],
-  [/^Positions of (\d+) InterProScan match(?:es)? along the ([\d,]+)-aa protein; the table below lists them$/, "$1 个 InterProScan 匹配在 $2 aa 蛋白上的位置；下表逐条列出"],
-  [/^This transcript is a (\S+), a non-coding RNA, so there is no protein to annotate\.$/, "这个转录本是 $1，属于非编码 RNA，没有可注释的蛋白。"],
-  [/^No protein sequence is available for this (\S+): the annotation gives it no usable coding sequence, so the tools were not run on it\.$/,
-    "这个 $1 没有可用的蛋白序列：注释没有给它可用的编码序列，所以没有对它运行这些工具。"],
-  [/^This transcript's protein was excluded by quality control \((.+)\), so no tool was run on it\.$/,
-    (all, reason) => `这个转录本的蛋白在质控中被排除（${zhPart(reason)}），所以没有运行任何工具。`],
-  [/^This transcript's protein is not available \((.+)\), so no tool was run on it\.$/, "这个转录本的蛋白不可用（$1），所以没有运行任何工具。"],
-  [/^Not available for this gene: (.+)\.$/, (all, reason) => `这个基因没有功能注释：${zhPart(reason)}。`],
-  [/^TAIR10, Swiss-Prot and RefSeq: (.+)\. Database files built (\S+) \(TAIR10\), (\S+) \(Swiss-Prot\) and (\S+) \(RefSeq plant proteins\)\.$/,
-    "TAIR10、Swiss-Prot 和 RefSeq：$1。数据库文件构建于 $2（TAIR10）、$3（Swiss-Prot）和 $4（RefSeq 植物蛋白）。"],
-  [/^eggNOG: (.+), eggNOG database (\S+), taxonomic scope (.+)\.$/, "eggNOG：$1，eggNOG 数据库 $2，分类范围 $3。"],
-  [/^KofamScan (\S+), KO list of (\S+)\.$/, "KofamScan $1，KO 列表日期 $2。"],
-  [/^InterProScan (\S+); GO names from (\S+)\.$/, "InterProScan $1；GO 名称来自 $2。"],
-  [/^Built (\S+)\. These are computational predictions, not experimentally verified functions\.$/, "构建于 $1。这些都是计算预测，不是实验验证的功能。"],
-  // 序列比对 / alignment
-  [/^Protein identity: (.+)$/, "蛋白一致性：$1"],
-  [/^Query coverage: (.+)$/, "查询覆盖度：$1"],
-  [/^Target coverage: (.+)$/, "目标覆盖度：$1"],
-  [/^(\d+) bits · E-value (\S+)$/, "$1 比特 · E 值 $2"],
-  [/^(\d+) stored candidates?$/, "$1 个已存候选"],
-  [/^(\d+) of (\d+) genes selected$/, "已选 $1/$2 个基因"],
-  [/^Include (\S+) from (.+)$/, "纳入 $2 的 $1"],
-  [/^Reorder (.+)$/, "调整 $1 的顺序"],
-  [/^(.+) moved to position (\d+) of (\d+)\.$/, "$1 已移至第 $2 位，共 $3 行。"],
-  [/^Gene for (.+)$/, "$1 的基因"],
-  [/^(\S+) \(\+(\d+) IDs\)$/, "$1（另 $2 个 ID）"],
-  [/^\+(\d+) IDs$/, "另 $1 个 ID"],
-  [/^([\d,]+) nt incl\. stop$/, "$1 nt（含终止密码子）"],
-  [/^Transcript for (.+)$/, "$1 的转录本"],
-  [/^No homeolog group was assigned \((.+)\)\.$/, (all, note) => `没有指派部分同源组（${zhPart(note)}）。`],
-  [/^(\d+) proteins aligned in your browser with Kalign (\S+)\.$/, "$1 条蛋白已在浏览器中用 Kalign $2 比对。"],
-  [/^Highlight differences from (.+)$/, "突出显示与 $1 的差异"],
-  [/^(\d+) proteins · (\d+) alignment columns$/, "$1 条蛋白 · $2 个比对列"],
-  [/^First (.+) residue$/, "$1 的第一个残基"],
-  [/^First (.+) base$/, "$1 的第一个碱基"],
-  [/^(\d+) CDS sequences shown in the protein alignment, with codons kept together\.$/, "$1 条 CDS 按蛋白比对排列，密码子保持完整。"],
-  [/^(\d+) CDS sequences · ([\d,]+) alignment columns$/, "$1 条 CDS · $2 个比对列"],
-  [/^(CDS|Protein) multiple sequence alignment; scroll horizontally to see all columns$/,
-    (all, kind) => `${kind === "CDS" ? "CDS" : "蛋白"}多序列比对；横向滚动查看所有列`],
-  [/^(\S+): one selected transcript per included gene\. Starting Homeologs column: (SG\d) \((.+)\)\. Sequence alternatives may be on other chromosomes or unplaced sequences\.$/,
-    "$1：每个纳入的基因选一个转录本。起始的部分同源列：$2（$3）。备选序列可能在其他染色体或未定位序列上。"],
-  [/^Select between 2 and (\d+) proteins for alignment\.$/, "请选择 2 到 $1 条蛋白进行比对。"],
-];
-
-// index.html 里带 data-i18n 键的段落（段落里有 <em>、<code> 等）/ the index.html paragraphs with a data-i18n key
-const ZH_HTML = {
-  "brand.name": "亚麻荠<strong>泛基因</strong>数据库",
-  "hero.title": "亚麻荠<span class=\"keep-together\">泛基因数据库</span>",
-  "legend.summary": "<h2>怎么读结果</h2><span class=\"summary-hint\">每一列、每个标签和每种状态的含义</span>",
-  "legend.names": "DH55V2 和 DH55V3 是 DH55 的两套注释。SunesonDecker2025（Montana State University，MSU_CS-sun）、SunesonJGI、SunesonFang2023 和 SunesonBrock2024 是 Suneson 的四套注释。下载的表格和数据集文件里，SunesonDecker2025 的数据 ID 是 <code>Suneson</code>。",
-  "legend.homeologs": "每套注释一行，每个亚基因组一列。高亮的一列是查询基因自身所在的亚基因组：这套注释里与查询基因对应的基因（染色体编号相同），附带证据。另外两列是它在另外两个亚基因组上预测的部分同源基因。注释名下面的<em>最佳命中</em>表示最强的蛋白匹配不是这三个基因之一，例如另一条染色体上的拷贝或未定位序列。",
-  "legend.evidence": "<em>命中排名</em>列出每套注释中按比特得分排序的最佳蛋白命中；<em>相关基因</em>列出全部共线或 OrthoFinder 伙伴，不论排名。序列最相似的不一定就是对应基因：在六倍体中，另一个亚基因组上的拷贝或一个局部匹配的得分可能比共线的拷贝更高。",
-  "legend.synteny": "同号染色体上基因顺序保守的两个基因，来自 GENESPACE。<em>锚点</em>：用来构建共线块的基因对。打开详情可以看来源运行和共线块。",
-  "legend.cross": "不同编号染色体上基因顺序保守的两个基因，来自全染色体运行。它们可能是亚基因组拷贝，也可能是移动过的区段；仅凭这一点无法区分。",
-  "legend.orthofinder": "OrthoFinder 把这两个基因列为直系同源。",
-  "legend.entry": "以查询注释为参考时，两个基因属于同一个泛基因条目。这不代表它们直接共线。",
-  "legend.partial": "两个覆盖度中有一个低于 50%：局部匹配。一致性高时需要检查注释结构；它本身不能证明基因被拆分了。",
-  "legend.rank": "在这套注释的全部已存候选中按比特得分排序（自身命中单独列出）。每次搜索最多报告 25 个目标，所以没有命中不代表不存在。",
-  "legend.subgenomes": "<ul class=\"legend-points\"><li>亚麻荠是异源六倍体：多数基因有三个拷贝，每个亚基因组一个（SG1、SG2、SG3；命名依 Chaudhary et al. 2020，分组基于 Martin et al. 2022）。</li><li>高亮的一列显示每套注释中的对应基因（染色体编号相同）。</li><li>另外两列显示预测的部分同源基因：通常是这个拷贝预期所在染色体上最佳的蛋白匹配。</li><li>每个格子注明证据，以及还有几个其他候选：高亮列是其他伙伴基因，另外两列是相近候选。每个标记的含义见“证据标记”。</li><li><span class=\"badge partial\">需核查</span> 表示这个选择值得再看一眼，例如另一个基因可能更好，或者一个几乎相同的部分同源基因没有第二项核对。打开详情可以看原因。</li><li><em>按当前规则未找到</em> 可能表示这个拷贝在未定位序列上、没有蛋白模型、低于阈值，或者确实不存在。格子的详情会列出查到的情况，但不一定能分清是哪一种。</li><li><span class=\"badge cap\">搜索名单已满</span> 出现在空格子里，表示每个蛋白的搜索最多保留 25 个匹配，这次名单已满，所以这里的拷贝可能被截掉了。</li></ul>",
-  "legend.labels": "<p class=\"legend-group\">高亮列：对应基因，在同号染色体上。标记说明这两个基因之间有哪些证据。</p><ul class=\"legend-points\"><li><span class=\"badge state-confirmed\">共线性 + OrthoFinder</span> 基因顺序保守，OrthoFinder 也把这两个基因联系在一起。</li><li><span class=\"badge state-single_evidence\">仅共线性</span> 基因顺序保守，没有记录到 OrthoFinder 联系。</li><li><span class=\"badge state-single_evidence\">仅 OrthoFinder</span> OrthoFinder 把这两个基因联系在一起，本次分析未检测到它们之间有直接的共线关系。</li><li><span class=\"badge state-sequence_only\">仅序列（一致性 ≥ 97%）</span> 没有记录到共线或 OrthoFinder 伙伴，按相近的蛋白匹配选出，一致性至少 97%，覆盖度至少 80%。</li><li><span class=\"badge state-to_verify\">待核实</span> 只是候选，位置需要核查。</li><li><span class=\"badge state-self\">查询基因</span> 就是你查询的基因。</li></ul><p class=\"legend-group\">另外两列：预测的部分同源基因，在不同的染色体上。预测不要求直接共线，所以标记说明每个基因是怎样核对的。</p><ul class=\"legend-points\"><li><span class=\"badge state-confirmed\">交叉核对一致</span> 查询基因在其所在注释中的部分同源基因，在另一套注释里对应到同一个候选；或者在查询基因所在的注释内，候选基因合格的最佳反向匹配正是查询基因。</li><li><span class=\"badge state-confirmed\">伙伴基因支持</span> 查询基因的部分同源基因所对应的基因不能用于核对，所以改用了这个部分同源基因的另一个共线或 OrthoFinder 伙伴。</li><li><span class=\"badge state-via_own_homeolog\">经部分同源基因找到</span> 直接的蛋白匹配很弱或没有，所以这个基因是通过查询基因在其所在注释中的部分同源基因找到的。</li><li><span class=\"badge state-sequence_only\">仅序列</span> 达到了蛋白一致性和覆盖度的要求，但没有第二项核对支持它。</li><li><span class=\"badge state-ambiguous\">仅序列，有相近候选</span> 有几个基因匹配得几乎一样好，也没有第二项核对支持这一个。</li></ul>",
-  "legend.verify": "其他注释提示这个基因可能在另一条染色体上，或者它位于因此被标记的区段内。它保留原来的位置。它的候选基因没有确认的亚基因组，不能当作已确立的对应基因或部分同源基因。",
-  "legend.review": "<ul class=\"legend-points\"><li><em>这个基因</em>：在有它的共线伙伴的其他注释中，多数把伙伴放在另一条染色体上。</li><li><em>周围的基因</em>：它周围有很多基因指向另一条染色体，所以跟着一起被标记。</li><li>两种标记都只是提醒核查，不证明基因真的移动了，也不证明组装有错。</li></ul>",
-};
-
-// ---- Interface languages / 界面语言 ----------------------------------------------------------------
-// 英文是网页的原文；选中文时，按下面的对照表在显示时替换：文字节点、title / aria-label / placeholder 属性，
-// 以及带 data-i18n 键的静态段落。数据本身（基因号、各工具给出的描述、染色体位置）不翻译；对照表里没有的
-// 文字保持英文。新显示出来的内容由 MutationObserver 当场替换，所以各页签的代码不用改。
-// English is the page's own text. In Chinese, the tables below replace it at display time: text nodes, the
-// title / aria-label / placeholder attributes, and the static paragraphs that carry a data-i18n key. Data values
-// (gene IDs, the tools' own descriptions, positions) are never translated, and a text missing from the tables
-// stays in English. A MutationObserver translates whatever is rendered later, so the views need no changes.
-const I18N = (() => {
-  const LANGS = ["en", "zh"];
-  const fromAddress = new URLSearchParams(location.search).get("lang");
-  // 普通链接始终默认英文；中文由地址明确指定，避免旧的浏览器偏好覆盖首页。
-  // Ordinary links always default to English; Chinese is explicit in the URL, so old browser preferences cannot override the homepage.
-  const lang = LANGS.includes(fromAddress) ? fromAddress : "en";
-  // 这些元素里的内容是数据或代码，不翻译（.msa-aa 是比对里的单个残基，数量多，跳过也省时间）
-  // Content inside these is data or code and is left alone (.msa-aa are the alignment's single residues: many, and
-  // skipping them also saves time)
-  const SKIP = "code, pre, kbd, samp, script, style, textarea, .no-i18n, [translate='no'], .msa-aa";
-  // data-label 是手机上表格卡片的列名 / data-label holds the column names of the phone table cards
-  const ATTRIBUTES = ["title", "aria-label", "placeholder", "data-label"];
-  const ATTRIBUTE_SELECTOR = ATTRIBUTES.map((name) => `[${name}]`).join(", ");
-  const text = new Map(Object.entries(ZH_TEXT));
-
-  const normalise = (value) => value.replace(/\s+/g, " ").trim();
-  const skipped = (element) => Boolean(element?.closest?.(SKIP));
-
-  // 一段英文 -> 中文；没有对照就返回 null。句式的替换函数和 String.replace 一样收到（整段匹配, 各组…, 位置, 全文），
-  // 返回 null 表示这一条不适用、接着试下一条。
-  // One English text -> Chinese, or null when there is no entry. A pattern's function receives what String.replace
-  // passes (match, groups…, offset, whole text) and returns null when it does not apply, so the next pattern is tried.
-  function lookup(value) {
-    const key = normalise(value);
-    if (key.length < 2 || !/[A-Za-z]/.test(key)) return null;
-    if (text.has(key)) return text.get(key);
-    for (const [pattern, replacement] of ZH_PATTERNS) {
-      const match = key.match(pattern);
-      if (!match) continue;
-      const translated = typeof replacement === "function"
-        ? replacement(...match, match.index, key) : key.replace(pattern, replacement);
-      if (translated !== null && translated !== undefined) return translated;
-    }
-    // A text of several sentences is translated one sentence at a time, and only when every sentence is known.
-    const sentences = key.replace(/\.\s+(?=[A-Z])/g, ".\n").split("\n");
-    if (sentences.length > 1) {
-      const parts = sentences.map(lookup);
-      if (parts.every((part) => part !== null)) return parts.join("");
-    }
-    return null;
-  }
-
-  function translateTextNode(node) {
-    const original = node.nodeValue;
-    const translated = lookup(original);
-    if (translated === null || translated === normalise(original)) return;
-    // 保留原文前后的空格，免得和相邻元素粘在一起 / keep the surrounding spaces so neighbours do not run together
-    node.nodeValue = original.match(/^\s*/)[0] + translated + original.match(/\s*$/)[0];
-  }
-
-  function translateAttributes(element) {
-    for (const name of ATTRIBUTES) {
-      const value = element.getAttribute(name);
-      if (!value) continue;
-      const translated = lookup(value);
-      if (translated !== null && translated !== value) element.setAttribute(name, translated);
-    }
-  }
-
-  function translateTree(root) {
-    if (root.nodeType === Node.TEXT_NODE) {
-      if (!skipped(root.parentElement)) translateTextNode(root);
-      return;
-    }
-    if (root.nodeType !== Node.ELEMENT_NODE || skipped(root)) return;
-    // 有 data-i18n 键的静态段落整段换成中文（段落里有 <em>、<code> 等） / keyed static paragraphs are replaced whole
-    for (const element of [root, ...root.querySelectorAll("[data-i18n]")]) {
-      const html = element.dataset?.i18n ? ZH_HTML[element.dataset.i18n] : undefined;
-      if (html !== undefined && element.dataset.i18nDone !== "zh") {
-        element.innerHTML = html;
-        element.dataset.i18nDone = "zh";
-      }
-    }
-    translateAttributes(root);
-    for (const element of root.querySelectorAll(ATTRIBUTE_SELECTOR)) {
-      if (!skipped(element)) translateAttributes(element);
-    }
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT,
-      { acceptNode: (node) => (skipped(node.parentElement) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) translateTextNode(node);
-  }
-
-  // 语言菜单：地球图标按钮点开一个小下拉，列出 English / 中文，当前的打勾。选另一种语言时把选择写进地址（?lang=），
-  // 再重新载入当前页面（查询保留在 # 后面）；点外面、按 Esc 或再点按钮就收起。
-  // The language menu: the globe button opens a small list of English / 中文 with the current one ticked. Picking the
-  // other language writes the choice into the address (?lang=), then reloads the page (the query
-  // stays in the # part of the address); a click outside, Esc or the button again closes the list.
-  function setupLanguageMenu() {
-    const menu = document.getElementById("lang-menu"), button = document.getElementById("lang-toggle");
-    const list = document.getElementById("lang-list");
-    if (!menu || !button || !list) return;
-    const options = [...list.querySelectorAll("[data-lang]")];
-    options.forEach((option) => option.setAttribute("aria-checked", String(option.dataset.lang === lang)));
-    button.title = lang === "zh" ? "语言 · Language" : "Language · 语言";
-    button.setAttribute("aria-label", button.title);
-    const close = () => { list.hidden = true; button.setAttribute("aria-expanded", "false"); };
-    const open = () => {
-      // 手机菜单若开着就先收起 / fold the phone menu first if it is open
-      document.getElementById("topnav")?.classList.remove("menu-open");
-      document.getElementById("menu-toggle")?.setAttribute("aria-expanded", "false");
-      list.hidden = false; button.setAttribute("aria-expanded", "true");
-      (options.find((option) => option.dataset.lang === lang) || options[0])?.focus();
-    };
-    button.addEventListener("click", () => { if (list.hidden) open(); else close(); });
-    list.addEventListener("click", (event) => {
-      const option = event.target.closest("[data-lang]");
-      if (!option) return;
-      close();
-      if (option.dataset.lang !== lang) switchTo(option.dataset.lang);
-    });
-    // 上下键在两项之间移动 / the arrow keys move between the entries
-    list.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-      event.preventDefault();
-      const at = options.indexOf(document.activeElement);
-      options[(at + (event.key === "ArrowDown" ? 1 : options.length - 1)) % options.length].focus();
-    });
-    document.addEventListener("click", (event) => { if (!menu.contains(event.target)) close(); });
-    document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !list.hidden) { close(); button.focus(); } });
-  }
-
-  function switchTo(other) {
-    saveSelection();     // 重新载入后同一个基因取回注释范围和转录本 / the same gene takes its selection back after the reload
-    const address = new URL(location.href);
-    address.searchParams.set("lang", other);
-    location.assign(address.href);
-  }
-
-  function init() {
-    setupLanguageMenu();
-    if (lang === "zh") {
-      document.documentElement.lang = "zh-CN";
-      translateTree(document.head.querySelector("title"));
-      translateTree(document.body);
-      new MutationObserver((records) => {
-        for (const record of records) {
-          if (record.type === "childList") record.addedNodes.forEach(translateTree);
-          else if (record.type === "characterData") { if (!skipped(record.target.parentElement)) translateTextNode(record.target); }
-          else if (!skipped(record.target)) translateAttributes(record.target);
-        }
-      }).observe(document.documentElement,
-        { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRIBUTES });
-    }
-    document.documentElement.classList.remove("i18n-pending");
-  }
-
-  return { lang, init, lookup };
-})();
-
 async function start() {
   // 先定布局，避免带查询的链接打开时先闪一下首页 / Pick the layout first, so a shared result link does not flash the start page.
-  setPageMode(new URLSearchParams(location.hash.slice(1)).has("q"));
+  const initial = new URLSearchParams(location.hash.slice(1));
+  setPageMode(initial.has("q") || initial.has("region"));
+  document.body.classList.toggle("is-region", initial.has("region") && !initial.get("q"));
   setupThemeToggle();
   setupPageLinks();
   setupMenu();
@@ -3220,6 +2390,7 @@ async function start() {
   }
 
   $("#genome-select").append(...displayGenomes().map((g) => el("option", { value: g }, genomeLabel(g))));
+  if (CONFIG.functionBase) window.RegionGenes?.init();
   // 首页只露出三种来源的例子，每套注释一个的完整列表收在下面
   // Three examples of different sources stay visible; one per annotation sits behind a disclosure.
   const exampleLink = ([id, g]) => el("a", { href: `#q=${encodeURIComponent(id)}&g=${encodeURIComponent(g)}`, class: "example" },
@@ -3277,5 +2448,4 @@ async function start() {
   fromHash();
 }
 
-I18N.init();
 start();

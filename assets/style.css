@@ -64,11 +64,6 @@ body {
   overflow-wrap: anywhere;
   -webkit-font-smoothing: antialiased;
 }
-/* 中文界面：翻译完成前不显示；字体加上常见的中文字体；大写字母间距对汉字太宽
-   Chinese interface: hidden until translated; common Chinese fonts; the capital-letter spacing is too wide for Chinese */
-.i18n-pending body { visibility: hidden; }
-html:lang(zh) body { font-family: "Inter", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", system-ui, sans-serif; }
-html:lang(zh) .eyebrow, html:lang(zh) .examples-label, html:lang(zh) .karyo-labels text { letter-spacing: 0.06em; }
 .wrap { max-width: 1180px; margin: 0 auto; padding: 0 20px; }
 a { color: var(--link); }
 .muted { color: var(--muted); }
@@ -98,25 +93,6 @@ main:focus { outline: none; }
 .brand-sg1 { fill: var(--sg1); } .brand-sg2 { fill: var(--sg2); } .brand-sg3 { fill: var(--sg3); }
 .topnav { display: flex; align-items: center; gap: 2px; }
 .topnav-links { display: flex; align-items: center; gap: 2px; }
-/* 语言菜单：地球图标按钮下面挂一个小下拉，列出 English / 中文，当前的打勾
-   Language menu: a small drop-down under the globe button lists English / 中文, with the current one ticked */
-.lang-menu { position: relative; display: inline-flex; }
-.lang-list {
-  position: absolute; top: calc(100% + 10px); right: 0; z-index: 5; min-width: 148px; padding: 6px;
-  display: flex; flex-direction: column; gap: 2px;
-  background: var(--hero-from); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
-  box-shadow: 0 18px 40px -18px rgba(0, 0, 0, 0.65);
-}
-.lang-list[hidden] { display: none; }
-.lang-option {
-  display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; gap: 8px;
-  padding: 8px 12px 8px 10px; border: 0; border-radius: 8px; background: none; color: var(--hero-muted);
-  font: inherit; font-size: 14px; text-align: left; cursor: pointer; white-space: nowrap;
-}
-.lang-option::before { content: ""; }   /* 占住勾的位置，两项对齐 / keeps the tick's slot, so both entries align */
-.lang-option[aria-checked="true"] { color: var(--hero-text); }
-.lang-option[aria-checked="true"]::before { content: "✓"; font-size: 13px; line-height: 1; }
-.lang-option:hover, .lang-option:focus-visible { color: var(--hero-text); background: rgba(255, 255, 255, 0.1); }
 /* 两个类名，盖过后面 .icon-button 的 display / two classes, so it beats the later .icon-button display */
 .icon-button.menu-button { display: none; }
 .nav-link {
@@ -159,7 +135,7 @@ main:focus { outline: none; }
 .eyebrow { margin: 0 0 16px; color: var(--hero-gold); font-size: 12px; font-weight: 650; letter-spacing: 0.16em; text-transform: uppercase; }
 .hero h1 { margin: 0; font-size: clamp(32px, 4.8vw, 54px); line-height: 1.06; letter-spacing: -0.028em; font-weight: 760; }
 .hero h1 em { font-style: italic; font-weight: 700; }
-.hero h1 .keep-together { white-space: nowrap; }   /* 中文标题"泛基因查询"不从中间断开 / the Chinese title does not break inside this phrase */
+.hero h1 .keep-together { white-space: nowrap; }   /* 标题只在 "Pan-Gene Database" 前断行 / the title breaks only before "Pan-Gene Database" */
 .subtitle { margin: 18px 0 30px; max-width: 48ch; color: var(--hero-muted); font-size: 17.5px; line-height: 1.55; }
 .search {
   position: relative; display: flex; align-items: stretch; max-width: 740px; padding: 6px;
@@ -414,6 +390,61 @@ main { padding: 8px 20px 48px; }
 .message { margin: 20px 0 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
 .message.error { border-color: transparent; background: var(--partial-bg); color: var(--partial); }
 .choice { margin-right: 12px; }
+
+.is-region .hero { display: none; }
+#region-link[aria-current="page"] { text-decoration: underline; text-underline-offset: 4px; }
+#region-panel {
+  margin: 24px 0; padding: clamp(16px, 3vw, 28px); border: 1px solid var(--line);
+  border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow-sm);
+}
+#region-title { margin: 0 0 6px; }
+#region-title + p { margin: 0 0 18px; color: var(--muted); }
+#region-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+#region-form label { flex: 1 1 125px; display: grid; gap: 4px; font-weight: 600; font-size: 13px; }
+#region-form label:first-child { flex-basis: 175px; }
+#region-form input, #region-form select {
+  width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); color: var(--text); padding: 8px; font: inherit; font-weight: 400;
+}
+#region-form button { min-height: 38px; }
+#region-status:not(:empty) { margin: 18px 0 8px; font-weight: 600; }
+#region-results .table-wrap { border: 1px solid var(--line); border-radius: var(--radius); }
+#region-results th:nth-child(2), #region-results th:nth-child(3) { text-align: right; }
+#region-results td:last-child { min-width: 16em; white-space: normal; }
+/* 合并基因的长 ID 在逗号后换行，不把描述一栏挤窄 / a merged gene's long ID wraps after its commas instead of squeezing the description */
+#region-results td.region-merged-id { max-width: 19em; white-space: normal; }
+#region-results td.region-merged-id .gene-link { overflow-wrap: normal; }
+.region-descriptions summary { position: relative; width: fit-content; cursor: pointer; color: var(--link); }
+.region-descriptions summary:hover { text-decoration: underline; }
+.region-descriptions dl {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px;
+  margin: 6px 0 2px; padding-top: 6px; border-top: 1px solid var(--line);
+}
+.region-descriptions dt { font-weight: 600; }
+.region-descriptions dd { margin: 0; }
+#region-pages { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 14px; }
+/* 手机上每个基因一张卡片：基因 ID；起点、终点、链方向；拟南芥符号；描述。整张表不用横向滚动，描述占满宽度。
+   On phones each gene is a card: ID; start, end, strand; Arabidopsis symbol; description. Nothing scrolls sideways
+   and the description uses the full width. The column names come from data-label (the header row is hidden). */
+@media (max-width: 640px) {
+  #region-results .table-wrap { border: 0; overflow: visible; }
+  #region-results thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  #region-results table, #region-results tbody, #region-results td { display: block; }
+  #region-results tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 12px;
+    border: 1px solid var(--line); border-radius: var(--radius);
+  }
+  #region-results tr + tr { margin-top: 10px; }
+  #region-results td { min-width: 0; padding: 0; border: 0; white-space: normal; }
+  #region-results td.num { text-align: left; }
+  #region-results td:first-child, #region-results td:nth-child(5), #region-results td:last-child { grid-column: 1 / -1; min-width: 0; }
+  #region-results td:first-child { max-width: none; overflow-wrap: anywhere; }
+  #region-results td.region-merged-id .gene-link { overflow-wrap: anywhere; }
+  #region-results td[data-label]::before {
+    content: attr(data-label); display: block; margin-bottom: 1px; color: var(--muted); font-size: 11px; white-space: nowrap;
+  }
+  #region-pages { flex-wrap: wrap; }
+}
 
 /* Start page: what the lookup shows / 首页的三张功能卡片 */
 /* 四张功能卡片，宽屏一行四张；每张底部是例子的链接 / four feature cards, one row on wide screens; each ends with an example link */
@@ -682,6 +713,9 @@ td.evidence { white-space: nowrap; }
 .hcell.missing { color: var(--muted); }
 .hmeta { margin-top: 2px; font-size: 12px; }
 .hmeta .link-button { font-size: 12px; }
+/* The partial match named in an empty cell: readable, unlike the muted "not found" line above it */
+.hpartial { margin-top: 4px; color: var(--text); }
+.hpartial .muted.small { margin-top: 1px; }
 .badge.state-self { color: var(--muted); background: var(--surface-2); }
 .badge.state-confirmed { color: var(--anchor); background: var(--anchor-bg); }
 .badge.state-single_evidence { color: var(--syn); background: var(--syn-bg); }
@@ -939,8 +973,8 @@ td.evidence { white-space: nowrap; }
   .features { grid-template-columns: repeat(2, minmax(0, 1fr)); }   /* 四张卡片排成两行两列 / the four cards in two rows */
 }
 @media (max-width: 900px) {
-  /* 窄屏站名分两行完整显示，导航链接收进菜单，给语言和主题按钮留空间。
-     On narrow screens the full name uses two lines; links fold into the menu to leave room for language and theme controls. */
+  /* 窄屏站名分两行完整显示，导航链接收进菜单，给主题和菜单按钮留空间。
+     On narrow screens the full name uses two lines; links fold into the menu to leave room for the theme and menu buttons. */
   .brand-name { font-size: 14.5px; line-height: 1.2; white-space: normal; }
   .brand-resource { display: block; }
   .icon-button.menu-button { display: inline-grid; }

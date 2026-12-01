@@ -2,14 +2,16 @@
 
 Gene correspondence, homeologs and functional annotation across **18 annotations of 14 Camelina sativa accessions**.
 
-Website release: **v1.0.1** (2026-11-16).
+Website release: **v1.1.0** (2026-11-30).
 
 [Website](https://yang-dayu.github.io/camelina-pan-gene/) — check its footer for the deployed data revision.
 
 ## Features
 
 - Search gene, transcript or protein IDs from any included annotation.
+- Use [Region Search](https://yang-dayu.github.io/camelina-pan-gene/#region) to find genes overlapping a chromosome interval. Coordinates start at 1 and include both endpoints. Leave both coordinates empty to list the whole chromosome. Expand a row's description to compare TAIR10, Swiss-Prot, RefSeq Plant and eggNOG.
 - Explore candidate counterparts and predicted SG1/SG2/SG3 homeologs, including position-review flags.
+- Inspect partial protein matches in homeolog cells marked *not found*. The details show the candidate and its alignment coverage. Coverage is displayed to the nearest whole percent, while the prediction uses the underlying values.
 - Inspect ranked protein hits, coverage, synteny blocks, OrthoFinder relations and pan-gene memberships.
 - Read each transcript's functional results from TAIR10, Swiss-Prot, RefSeq, eggNOG-mapper, KofamScan and InterProScan.
 - Select available protein/CDS sequences and transcripts; align proteins in the browser with Kalign and view the projected CDS alignment with all rows shown in the page and compact row labels.
@@ -19,10 +21,10 @@ Website release: **v1.0.1** (2026-11-16).
 
 ## Data release
 
-All query, sequence, functional-annotation and download URLs are pinned to commit
-`8d8fd8e2408a20d16eff79412adc298bdc846e30`, tagged **18_genomes_V2_function**:
+All query, homeolog, sequence, functional-annotation and download URLs are pinned to commit
+`ff7065efd707fa3c179c6d63f6658ac19aa5f715`.
 
-[Browse this Hugging Face release](https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/tree/8d8fd8e2408a20d16eff79412adc298bdc846e30)
+[Browse this Hugging Face revision](https://huggingface.co/datasets/Dayu99/Camelina-sativa-pan-gene-DB/tree/ff7065efd707fa3c179c6d63f6658ac19aa5f715)
 
 The browser fetches static shards on demand; no SQLite download or database server is needed for interactive queries.
 

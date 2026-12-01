@@ -9,19 +9,8 @@
   <script>
     // Apply a saved colour theme before the first paint; without one the page follows the system setting.
     try { const theme = localStorage.getItem("pangene-theme"); if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme; } catch (error) {}
-    // 界面语言：仅地址里的 ?lang=zh 打开中文，普通链接默认英文。中文时先把页面藏起来，app.js 翻译完再显示（最多 3 秒），免得先闪一下英文。
-    // Interface language: only ?lang=zh opens Chinese; ordinary links default to English. For Chinese the page stays hidden until
-    // app.js has translated it (at most 3 s), so the English text does not flash first.
-    try {
-      const lang = new URLSearchParams(location.search).get("lang");
-      if (lang === "zh") {
-        document.documentElement.lang = "zh-CN";
-        document.documentElement.classList.add("i18n-pending");
-        setTimeout(() => document.documentElement.classList.remove("i18n-pending"), 3000);
-      }
-    } catch (error) {}
   </script>
-  <link rel="stylesheet" href="assets/style.css?v=20261116-ui-56">
+  <link rel="stylesheet" href="assets/style.css?v=20261130-ui-63">
 </head>
 <body class="is-home">
   <a class="skip-link" href="#main">Skip to content</a>
@@ -36,26 +25,16 @@
           <circle cx="16" cy="8.2" r="2.1" class="brand-sg2"/>
           <circle cx="20.5" cy="11" r="2.1" class="brand-sg3"/>
         </svg>
-        <span class="brand-name" data-i18n="brand.name"><em class="brand-species">Camelina sativa</em> <span class="brand-resource"><strong>Pan-Gene</strong> Database</span></span>
+        <span class="brand-name"><em class="brand-species">Camelina sativa</em> <span class="brand-resource"><strong>Pan-Gene</strong> Database</span></span>
       </a>
       <nav class="topnav" id="topnav" aria-label="Site">
         <!-- 窄屏上这几个链接收进菜单按钮 / on phones these links fold into the menu button -->
         <div class="topnav-links" id="topnav-links">
+          <a id="region-link" class="nav-link" href="#region" hidden>Region Search</a>
           <button type="button" id="about-link" class="nav-link nav-button">About</button>
           <button type="button" id="data-link" class="nav-link nav-button">Data</button>
           <button type="button" id="methods-link" class="nav-link nav-button">Methods</button>
           <a id="dataset-link" class="nav-link" href="#" target="_blank" rel="noopener" hidden>Dataset <span aria-hidden="true">↗</span></a>
-        </div>
-        <!-- 语言菜单：地球图标，点开选 English / 中文；整块不翻译
-             Language menu: a globe icon opening a list of English / 中文; the block is never translated -->
-        <div class="lang-menu no-i18n" id="lang-menu">
-          <button type="button" id="lang-toggle" class="icon-button" aria-haspopup="menu" aria-expanded="false" aria-controls="lang-list" aria-label="Language · 语言" title="Language · 语言">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M2.8 12h18.4M12 2.8a14 14 0 0 1 3.8 9.2 14 14 0 0 1-3.8 9.2 14 14 0 0 1-3.8-9.2 14 14 0 0 1 3.8-9.2z"/></svg>
-          </button>
-          <div class="lang-list" id="lang-list" role="menu" hidden>
-            <button type="button" class="lang-option" role="menuitemradio" data-lang="en" lang="en" aria-checked="true">English</button>
-            <button type="button" class="lang-option" role="menuitemradio" data-lang="zh" lang="zh-CN" aria-checked="false">中文</button>
-          </div>
         </div>
         <button type="button" id="theme-toggle" class="icon-button" aria-label="Switch between light and dark colours" title="Switch between light and dark colours">
           <svg viewBox="0 0 24 24" aria-hidden="true" class="icon-moon"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
@@ -74,7 +53,7 @@
         <!-- 首页和导航栏统一使用物种全名 / the homepage and navigation both use the full species name -->
         <p class="eyebrow">Camelina sativa · allohexaploid oilseed · 2n = 40 · three subgenomes</p>
         <!-- 标题若要断行，在 "Pan-Gene Database" 前断 / if the title wraps, it breaks before "Pan-Gene Database" -->
-        <h1 data-i18n="hero.title"><em class="keep-together">Camelina sativa</em> <span class="keep-together">Pan&#8209;Gene Database</span></h1>
+        <h1><em class="keep-together">Camelina sativa</em> <span class="keep-together">Pan&#8209;Gene Database</span></h1>
         <p class="subtitle">Gene correspondence, homeologs and functional annotation across 18 annotations of 14 accessions.</p>
         <form id="search" class="search" autocomplete="off">
           <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>
@@ -162,6 +141,35 @@
   <main id="main" class="wrap" tabindex="-1">
     <div id="message" class="message" hidden></div>
 
+    <section id="region-panel" aria-labelledby="region-title" hidden>
+      <h2 id="region-title">Gene Annotations by Region</h2>
+      <p>Find genes overlapping a chromosome interval. Positions are in base pairs, starting at 1 and including both ends. Leave Start and End empty to list every gene on the chromosome.</p>
+      <form id="region-form">
+        <label><span>Annotation</span><select id="region-genome" required></select></label>
+        <label><span>Chromosome</span><input id="region-chr" list="region-chromosomes" value="Chr01" required autocomplete="off"></label>
+        <datalist id="region-chromosomes"></datalist>
+        <!-- 起点、终点可以不填：都不填就是整条染色体 / Start and End are optional: both empty means the whole chromosome -->
+        <label><span>Start (bp)</span><input id="region-start" type="text" inputmode="numeric" placeholder="from the start" autocomplete="off"></label>
+        <label><span>End (bp)</span><input id="region-end" type="text" inputmode="numeric" placeholder="to the end" autocomplete="off"></label>
+        <button type="submit" class="button-primary">Find genes</button>
+      </form>
+      <p id="region-status" role="status" aria-live="polite"></p>
+      <div id="region-results" hidden>
+        <p class="small muted">Descriptions use TAIR10 first, followed by Swiss-Prot, RefSeq Plant and eggNOG when needed.</p>
+        <div class="table-wrap">
+          <table aria-labelledby="region-title">
+            <thead><tr><th scope="col">Gene ID</th><th scope="col">Start (bp)</th><th scope="col">End (bp)</th><th scope="col">Strand</th><th scope="col">Arabidopsis symbol / ID</th><th scope="col">Predicted description</th></tr></thead>
+            <tbody id="region-rows"></tbody>
+          </table>
+        </div>
+        <div id="region-pages" hidden>
+          <button type="button" class="secondary" id="region-prev">Previous page</button>
+          <span id="region-page" aria-live="polite"></span>
+          <button type="button" class="secondary" id="region-next">Next page</button>
+        </div>
+      </div>
+    </section>
+
     <section id="gene" class="gene-card" hidden></section>
     <section id="gene-description" class="gene-description" hidden></section>
     <section id="function-panel" class="function-panel" aria-label="Functional annotation" hidden></section>
@@ -211,38 +219,39 @@
     <section id="results" class="results" hidden></section>
 
     <details class="legend" id="legend" hidden>
-      <summary data-i18n="legend.summary"><h2>Reading the results</h2><span class="summary-hint">What each column, badge and state means</span></summary>
+      <summary><h2>Reading the results</h2><span class="summary-hint">What each column, badge and state means</span></summary>
       <dl>
         <dt>Annotation names</dt>
-        <dd data-i18n="legend.names">DH55V2 and DH55V3 are two annotations of DH55. SunesonDecker2025 (Montana State University, MSU_CS-sun), SunesonJGI, SunesonFang2023 and SunesonBrock2024 are four annotations of Suneson. Downloaded tables and the dataset files use the data ID <code>Suneson</code> for SunesonDecker2025.</dd>
+        <dd>DH55V2 and DH55V3 are two annotations of DH55. SunesonDecker2025 (Montana State University, MSU_CS-sun), SunesonJGI, SunesonFang2023 and SunesonBrock2024 are four annotations of Suneson. Downloaded tables and the dataset files use the data ID <code>Suneson</code> for SunesonDecker2025.</dd>
         <dt>Homeologs</dt>
-        <dd data-i18n="legend.homeologs">One row per annotation, one column per subgenome. The highlighted column is the query's own subgenome: the gene that corresponds to the query in that annotation (same chromosome number), with its evidence. The other two columns are its predicted homeologs on the other subgenomes. <em>Top hit</em> under an annotation name marks the strongest protein match when it is none of the three, for example a copy on another chromosome or on an unplaced sequence.</dd>
+        <dd>One row per annotation, one column per subgenome. The highlighted column is the query's own subgenome: the gene that corresponds to the query in that annotation (same chromosome number), with its evidence. The other two columns are its predicted homeologs on the other subgenomes. <em>Top hit</em> under an annotation name marks the strongest protein match when it is none of the three, for example a copy on another chromosome or on an unplaced sequence.</dd>
         <dt>Evidence</dt>
-        <dd data-i18n="legend.evidence"><em>Ranked hits</em> lists the best protein hits in each annotation by bit score; <em>Related genes</em> lists every syntenic or OrthoFinder partner, whatever its rank. The strongest sequence match is not necessarily the corresponding gene: in a hexaploid, a copy on another subgenome or a partial match can score higher than the syntenic copy.</dd>
+        <dd><em>Ranked hits</em> lists the best protein hits in each annotation by bit score; <em>Related genes</em> lists every syntenic or OrthoFinder partner, whatever its rank. The strongest sequence match is not necessarily the corresponding gene: in a hexaploid, a copy on another subgenome or a partial match can score higher than the syntenic copy.</dd>
         <dt><span class="badge syn">synteny</span> <span class="badge anchor">anchor</span></dt>
-        <dd data-i18n="legend.synteny">Two genes in conserved gene order on the same-numbered chromosome, from GENESPACE. <em>Anchor</em>: a pair used to build the syntenic block. Open details for its source run and block.</dd>
+        <dd>Two genes in conserved gene order on the same-numbered chromosome, from GENESPACE. <em>Anchor</em>: a pair used to build the syntenic block. Open details for its source run and block.</dd>
         <dt><span class="badge cross-syn">cross-chr synteny</span> <span class="badge cross-syn">cross-chr anchor</span></dt>
-        <dd data-i18n="legend.cross">Two genes in conserved gene order on different-numbered chromosomes, from the all-chromosome run. They may be subgenome copies or a moved region; this alone does not show which.</dd>
+        <dd>Two genes in conserved gene order on different-numbered chromosomes, from the all-chromosome run. They may be subgenome copies or a moved region; this alone does not show which.</dd>
         <dt><span class="badge of">OrthoFinder</span></dt>
-        <dd data-i18n="legend.orthofinder">OrthoFinder lists these two genes as orthologs.</dd>
+        <dd>OrthoFinder lists these two genes as orthologs.</dd>
         <dt><span class="badge pg">same entry</span></dt>
-        <dd data-i18n="legend.entry">Both genes are in the same pan-gene entry, with the query annotation as the reference. This does not mean they are directly syntenic.</dd>
+        <dd>Both genes are in the same pan-gene entry, with the query annotation as the reference. This does not mean they are directly syntenic.</dd>
         <dt><span class="badge partial">partial</span></dt>
-        <dd data-i18n="legend.partial">One of the two coverages is below 50%: a local match. With high identity this calls for checking the annotation structure; it is not by itself evidence of a split gene.</dd>
+        <dd>One of the two coverages is below 50%: a local match. With high identity this calls for checking the annotation structure; it is not by itself evidence of a split gene.</dd>
         <dt>Rank</dt>
-        <dd data-i18n="legend.rank">Order by bit score among every candidate stored for that annotation (the self hit is listed separately). Each search reports at most 25 targets, so no hit does not prove absence.</dd>
+        <dd>Order by bit score among every candidate stored for that annotation (the self hit is listed separately). Each search reports at most 25 targets, so no hit does not prove absence.</dd>
         <dt>Subgenome copies</dt>
-        <dd data-i18n="legend.subgenomes"><ul class="legend-points">
+        <dd><ul class="legend-points">
           <li>Camelina sativa is allohexaploid: most genes have three copies, one per subgenome (SG1, SG2, SG3; names as in Chaudhary et al. 2020, groups based on Martin et al. 2022).</li>
           <li>The highlighted column shows the corresponding gene in each annotation (same chromosome number).</li>
           <li>The other two columns show predicted homeologs: usually the best protein match on the chromosome where that copy is expected.</li>
           <li>Each cell states its evidence and how many other candidates exist: other partners in the highlighted column, near-equal candidates in the other two. Each label is explained under Evidence labels.</li>
           <li><span class="badge partial">check</span> means this pick deserves a second look, for example another gene may be better, or a near-identical homeolog has no second check. Open its details to see why.</li>
           <li><em>Not found under current rules</em> can mean the copy is on an unplaced sequence, has no protein model, falls below the thresholds, or is absent. The cell's details show what was found; they cannot always tell these apart.</li>
+          <li><span class="badge partial">partial match</span> in an empty cell names a gene on the expected chromosome that matches part of the query closely (at least 95% identity over at least 20% of both proteins, or 85% over 40%) but not enough to count as a homeolog. It is often the same gene with a differently built model, for example a fused or split one; it is not counted as found. It is left out when a neighbouring gene already has that gene as its homeolog over the same part.</li>
           <li><span class="badge cap">search list full</span> on an empty cell means the search keeps at most 25 matches per protein and the list was full, so a copy may have been cut off.</li>
         </ul></dd>
         <dt>Evidence labels</dt>
-        <dd data-i18n="legend.labels">
+        <dd>
           <p class="legend-group">Highlighted column: the corresponding gene, on the chromosome with the same number. The label names the evidence linking the two genes.</p>
           <ul class="legend-points">
             <li><span class="badge state-confirmed">synteny + OrthoFinder</span> conserved gene order, and OrthoFinder links the two genes.</li>
@@ -262,9 +271,9 @@
           </ul>
         </dd>
         <dt><span class="badge state-to_verify">to verify</span></dt>
-        <dd data-i18n="legend.verify">Other annotations suggest this gene belongs on another chromosome, or it lies in a region flagged for that reason. It keeps its original position. Its candidates have no confirmed subgenome, so do not read them as established corresponding genes or homeologs.</dd>
+        <dd>Other annotations suggest this gene belongs on another chromosome, or it lies in a region flagged for that reason. It keeps its original position. Its candidates have no confirmed subgenome, so do not read them as established corresponding genes or homeologs.</dd>
         <dt>Why it is flagged</dt>
-        <dd data-i18n="legend.review"><ul class="legend-points">
+        <dd><ul class="legend-points">
           <li><em>This gene</em>: among other annotations that have a syntenic partner for it, most place that partner on a different chromosome.</li>
           <li><em>Nearby genes</em>: many genes around it point to another chromosome, so it is flagged with them.</li>
           <li>Either flag asks for a check. It does not prove that a gene moved or that an assembly is wrong.</li>
@@ -322,15 +331,16 @@
   </footer>
 
   <!-- Bump the asset tag together whenever page scripts or styles change. -->
-  <script src="config.js?v=20261116-ui-56"></script>
-  <script src="assets/browser-alignment.js?v=20261116-ui-56"></script>
-  <script src="assets/codon-alignment.js?v=20261116-ui-56"></script>
-  <script src="assets/protein-alignment-view.js?v=20261116-ui-56"></script>
-  <script src="assets/alignment-selection.js?v=20261116-ui-56"></script>
-  <script src="assets/alignment-candidates.js?v=20261116-ui-56"></script>
-  <script src="assets/transcript-sequences.js?v=20261116-ui-56"></script>
-  <script src="assets/gene-description.js?v=20261116-ui-56"></script>
-  <script src="assets/functional-annotation.js?v=20261116-ui-56"></script>
-  <script src="assets/app.js?v=20261116-ui-56"></script>
+  <script src="config.js?v=20261130-ui-63"></script>
+  <script src="assets/browser-alignment.js?v=20261130-ui-63"></script>
+  <script src="assets/codon-alignment.js?v=20261130-ui-63"></script>
+  <script src="assets/protein-alignment-view.js?v=20261130-ui-63"></script>
+  <script src="assets/alignment-selection.js?v=20261130-ui-63"></script>
+  <script src="assets/alignment-candidates.js?v=20261130-ui-63"></script>
+  <script src="assets/transcript-sequences.js?v=20261130-ui-63"></script>
+  <script src="assets/gene-description.js?v=20261130-ui-63"></script>
+  <script src="assets/functional-annotation.js?v=20261130-ui-63"></script>
+  <script src="assets/region-genes.js?v=20261130-ui-63"></script>
+  <script src="assets/app.js?v=20261130-ui-63"></script>
 </body>
 </html>
